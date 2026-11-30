@@ -23,6 +23,7 @@ import ListingStats from "../model/listingStatsSchema.js";
 import ReviewListing from "../model/reviewListingSchema.js";
 import Room from "../model/roomsSchema.js";
 import { buildSearchText } from "../modules/search/search.utils.js";
+import { applyBusinessPlanGating } from "../utils/planAccess.js";
 import FollowUp from "../model/followUpSchema.js";
 import mongoose from "mongoose";
 import businessListingSchema from "../model/businessListingSchema.js";
@@ -420,10 +421,19 @@ export const updateListingStep = async (req, res) => {
 
       /* ── STEP 2 – CONTACT & SOCIAL DETAILS (COMBINED) ── */
       case 2: {
-        if (req.body.hasWebsite !== undefined) {
-          listing.hasWebsite = req.body.hasWebsite === "true" || req.body.hasWebsite === true;
+        if (
+          req.body.hasWebsite !== undefined &&
+          req.body.hasWebsite !== null
+        ) {
+          listing.hasWebsite =
+            req.body.hasWebsite === "true" || req.body.hasWebsite === true;
         }
-        if (req.body.websiteLink !== undefined) listing.websiteLink = req.body.websiteLink || null;
+        if (req.body.websiteLink !== undefined) {
+          listing.websiteLink = req.body.websiteLink || null;
+        }
+        if (listing.hasWebsite === false) {
+          listing.websiteLink = null;
+        }
         if (req.body.videoLink !== undefined) listing.videoLink = req.body.videoLink || null;
         listing.socialLinks = {
           facebook: req.body.facebook || null,
@@ -1474,7 +1484,7 @@ export const getListingsByCategoryAndCity = async (req, res) => {
           "businessName slug logo images businessAddress locality workingHours description " +
             "category subCategory city countryCode mobileNumber " +
             "facilities services courses paymentModes additionalFields " +
-            "isVerified isPublished status createdAt views plan", // ✅ added "plan"
+            "isVerified isPublished status createdAt views plan planStatus planExpiryDate paymentStatus",
         )
         .populate("category", "name slug seo")
         .populate("subCategory", "name slug")
@@ -1483,7 +1493,10 @@ export const getListingsByCategoryAndCity = async (req, res) => {
         .populate("services", "name iconSvg")
         .populate("courses", "name iconSvg")
         .populate("paymentModes", "name _id")
-        .populate("plan", "flags name slug theme planCode") // ✅ flags + plan identification for isTrusted
+        .populate(
+          "plan",
+          "flags name slug theme planCode price displayOrder tableFeatures",
+        )
         .sort({
           plan: -1,
           ...sortOption,
@@ -1579,19 +1592,7 @@ export const getListingsByCategoryAndCity = async (req, res) => {
       l.views = s.view || 0;
 
       // ── PLAN-BASED GATING (same rule as single-listing controller) ──────
-      const plan = l.plan || {};
-      const planFlags = plan.flags || {};
-      const isTopPlan =
-        !!planFlags.highlightBadge ||
-        plan.theme === "gold" ||
-        plan.slug === "premium-plan" ||
-        plan.slug === "featured" ||
-        plan.planCode === "F_PLAN" ||
-        (typeof plan.name === "string" && /premium|featured/i.test(plan.name));
-
-      l.canEnquire = planFlags.leadEnquiryForm !== undefined ? !!planFlags.leadEnquiryForm : true;
-      l.isTrusted = isTopPlan; // true only on top plan (Premium tier)
-      delete l.plan; // don't leak raw plan/flags to the client
+      applyBusinessPlanGating(l);
 
       // Starting price from rooms or additionalFields
       let startingPrice = roomPriceMap[lid] || null;
@@ -1697,7 +1698,10 @@ export const getListingBySlug = async (req, res) => {
       .populate("services", "name iconSvg")
       .populate("paymentModes", "name iconSvg")
       .populate("courses", "name iconSvg")
-      .populate("plan", "flags name slug theme planCode") // ✅ flags + plan identification for isTrusted
+      .populate(
+        "plan",
+        "flags name slug theme planCode price displayOrder tableFeatures",
+      )
       .lean();
 
     if (!listing) return errorData(res, 404, false, "Listing not found");
@@ -1752,31 +1756,15 @@ export const getListingBySlug = async (req, res) => {
     }
 
     // ── PLAN-BASED FEATURE GATING ──────────────────────────────────────────
-    const plan = listing.plan || {};
-    const planFlags = plan.flags || {};
-    const isTopPlan =
-      !!planFlags.highlightBadge ||
-      plan.theme === "gold" ||
-      plan.slug === "premium-plan" ||
-      plan.slug === "featured" ||
-      plan.planCode === "F_PLAN" ||
-      (typeof plan.name === "string" && /premium|featured/i.test(plan.name));
+    const requesterId = req.user?.id || req.user?._id;
+    const isOwner =
+      requesterId &&
+      listing.createdBy &&
+      String(listing.createdBy) === String(requesterId);
+    const isEditMode = req.query?.forEdit === "true";
+    const bypassPublicPlanGate = isAdminOrEditor || (isOwner && isEditMode);
 
-    const isLoggedIn = !!(req.user?.id || req.user?._id);
-
-    if (!isLoggedIn) {
-      if (planFlags.websiteLinkAllowed === false) {
-        listing.websiteLink = null;
-      }
-      listing.canEnquire = planFlags.leadEnquiryForm !== undefined ? !!planFlags.leadEnquiryForm : true;
-      listing.isTrusted = isTopPlan;
-    } else {
-      // Authenticated user (owner / dashboard edit / admin / logged-in user): return full data
-      listing.canEnquire = true;
-      listing.isTrusted = isTopPlan;
-    }
-
-    delete listing.plan;
+    applyBusinessPlanGating(listing, { bypassPublicPlanGate });
     // ─────────────────────────────────────────────────────────────────────
 
     const aggregatedStats = await ListingStats.aggregate([

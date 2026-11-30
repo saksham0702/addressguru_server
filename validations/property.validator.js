@@ -119,6 +119,7 @@ const propertyStepSchema = {
     map_lng: Joi.number().min(-180).max(180).allow(null).optional(),
 
     // Social Links
+    hasWebsite: Joi.boolean().allow(null).optional(),
     websiteLink: Joi.string()
       .uri()
       .allow("", null)

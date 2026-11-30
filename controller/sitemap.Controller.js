@@ -77,8 +77,10 @@ export const getRootSitemap = async (req, res) => {
           result.push({
             section,
             url_count: count,
+            shard_size: SHARD_SIZE,
+            total_shards: Math.ceil(count / SHARD_SIZE),
             last_updated:
-              latest?.updatedAt?.toISOString() || new Date().toISOString(),
+              toValidIso(latest?.updatedAt) || new Date().toISOString(),
           });
         }
       } else {
@@ -92,9 +94,11 @@ export const getRootSitemap = async (req, res) => {
           result.push({
             section,
             url_count: count,
+            shard_size: SHARD_SIZE,
+            total_shards: Math.ceil(count / SHARD_SIZE),
             last_updated:
-              latest?.updatedAt?.toISOString() ||
-              latest?.publishedAt?.toISOString() ||
+              toValidIso(latest?.updatedAt) ||
+              toValidIso(latest?.publishedAt) ||
               new Date().toISOString(),
           });
         }
