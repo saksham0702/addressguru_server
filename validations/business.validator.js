@@ -151,6 +151,7 @@ const businessStepSchema = {
     city_id: Joi.string().allow("", null).optional(),
 
     // Social fields
+    hasWebsite: Joi.boolean().allow(null).optional(),
     websiteLink: Joi.string()
       .uri()
       .allow("", null)

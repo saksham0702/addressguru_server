@@ -490,10 +490,19 @@ export const updatePropertyListingStep = async (req, res) => {
         };
 
         // Social Links
-        if (req.body.hasWebsite !== undefined) {
-          listing.hasWebsite = req.body.hasWebsite === "true" || req.body.hasWebsite === true;
+        if (
+          req.body.hasWebsite !== undefined &&
+          req.body.hasWebsite !== null
+        ) {
+          listing.hasWebsite =
+            req.body.hasWebsite === "true" || req.body.hasWebsite === true;
         }
-        if (req.body.websiteLink !== undefined) listing.websiteLink = req.body.websiteLink || null;
+        if (req.body.websiteLink !== undefined) {
+          listing.websiteLink = req.body.websiteLink || null;
+        }
+        if (listing.hasWebsite === false) {
+          listing.websiteLink = null;
+        }
         if (req.body.videoLink !== undefined) listing.videoLink = req.body.videoLink || null;
         listing.socialLinks = {
           facebook: req.body.facebook || null,

@@ -1,6 +1,7 @@
 import BusinessListing from "../../model/businessListingSchema.js";
 import { embedText, generateJSON } from "./gemini.client.js";
 import { cosineSimilarity } from "./businessEmbedding.service.js";
+import { resolveBusinessPlanAccess } from "../../utils/planAccess.js";
 
 const TOP_K_CANDIDATES = 18;
 
@@ -160,10 +161,14 @@ export const searchBusinesses = async (userQuery) => {
     isPublished: true,
   })
     .select(
-      "businessName slug logo businessAddress description mobileNumber countryCode websiteLink",
+      "businessName slug logo businessAddress description mobileNumber countryCode websiteLink plan planStatus planExpiryDate paymentStatus",
     )
     .populate("category", "name")
     .populate("subCategory", "name")
+    .populate(
+      "plan",
+      "flags name slug theme planCode price displayOrder tableFeatures",
+    )
     .lean();
 
   const docsById = new Map(docs.map((d) => [d._id.toString(), d]));
@@ -172,6 +177,7 @@ export const searchBusinesses = async (userQuery) => {
     .map((r) => {
       const doc = docsById.get(r.id);
       if (!doc) return null;
+      const access = resolveBusinessPlanAccess(doc);
       return {
         id: doc._id,
         businessName: doc.businessName,
@@ -181,7 +187,7 @@ export const searchBusinesses = async (userQuery) => {
         subCategory: doc.subCategory?.name || null,
         businessAddress: doc.businessAddress,
         description: doc.description,
-        websiteLink: doc.websiteLink,
+        websiteLink: access.websiteLinkAllowed ? doc.websiteLink : null,
         contact: {
           countryCode: doc.countryCode,
           mobileNumber: doc.mobileNumber,
