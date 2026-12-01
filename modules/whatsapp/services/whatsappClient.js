@@ -1,7 +1,9 @@
 // modules/whatsapp/services/whatsappClientService.js
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
 } from "@whiskeysockets/baileys";
 import { Boom } from "@hapi/boom";
@@ -109,6 +111,28 @@ function closeCurrentSocket() {
   }
 }
 
+async function resolveWaVersion() {
+  try {
+    const waWeb = await fetchLatestWaWebVersion({});
+    if (waWeb?.version && waWeb.isLatest) {
+      return waWeb.version;
+    }
+  } catch (err) {
+    console.warn("[whatsapp] fetchLatestWaWebVersion failed:", err.message);
+  }
+
+  try {
+    const baileys = await fetchLatestBaileysVersion({});
+    if (baileys?.version) {
+      return baileys.version;
+    }
+  } catch (err) {
+    console.warn("[whatsapp] fetchLatestBaileysVersion failed:", err.message);
+  }
+
+  return [2, 3000, 1056643362];
+}
+
 export async function startConnection(param) {
   let label = null;
   let forceNew = false;
@@ -165,7 +189,7 @@ export async function startConnection(param) {
 
   try {
     const { state, saveCreds } = await useMongoAuthState(account._id);
-    const { version } = await fetchLatestBaileysVersion();
+    const version = await resolveWaVersion();
 
     closeCurrentSocket();
 
@@ -177,7 +201,7 @@ export async function startConnection(param) {
       },
       logger,
       printQRInTerminal: false,
-      browser: ["AddressGuru Admin", "Chrome", "1.0.0"],
+      browser: Browsers.macOS("Chrome"),
       connectTimeoutMs: 30000,
       defaultQueryTimeoutMs: 30000,
       keepAliveIntervalMs: 25000,
@@ -230,6 +254,10 @@ export async function startConnection(param) {
         sock = null;
 
         const statusCode = new Boom(lastDisconnect?.error)?.output?.statusCode;
+        console.warn("[whatsapp] connection closed:", {
+          statusCode,
+          message: lastDisconnect?.error?.message,
+        });
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         const badSession = statusCode === DisconnectReason.badSession;
         const isAuthFailure = loggedOut || badSession || statusCode === 401 || statusCode === 403 || statusCode === 405;
