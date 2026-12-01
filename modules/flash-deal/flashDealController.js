@@ -9,10 +9,11 @@ import { createFlashDealOrderService } from "../../modules/payment/payment.servi
 
 export const checkFlashDeal = async (req, res) => {
   try {
-    const { planType = "business" } = req.query;
+    const { planType = "business", listingId = null } = req.query;
     const deals = await getActiveFlashDealsForUser({
       userId: req.user.id,
       planType,
+      listingId: listingId || null,
     });
     return successData(res, 200, true, "OK", { deals }); // plural
   } catch (error) {

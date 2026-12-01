@@ -23,6 +23,21 @@ const paymentSchema = new mongoose.Schema(
       default: null,
     },
 
+    listingSnapshot: {
+      name: {
+        type: String,
+        default: null,
+      },
+      slug: {
+        type: String,
+        default: null,
+      },
+      listingType: {
+        type: String,
+        default: null,
+      },
+    },
+
     planSnapshot: {
       name: {
         type: String,

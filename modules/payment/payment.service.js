@@ -29,6 +29,133 @@ const MODEL_BY_PLAN_TYPE = {
   properties: PropertyListing,
 };
 
+const LISTING_MODELS_WITH_TYPE = [
+  { type: "business", Model: BusinessListing },
+  { type: "job", Model: Job },
+  { type: "marketplace", Model: MarketplaceListing },
+  { type: "property", Model: PropertyListing },
+];
+
+const normalizeListingDoc = (doc, listingType) => {
+  if (!doc) return null;
+  const displayName = doc.businessName || doc.title || doc.name || null;
+  return {
+    _id: doc._id,
+    businessName: displayName,
+    title: doc.title || null,
+    name: doc.name || null,
+    slug: doc.slug || null,
+    listingType: listingType || null,
+  };
+};
+
+const resolveListingInfo = async (listingId, preferredType = null) => {
+  if (!listingId) return null;
+
+  const normalizedType = preferredType
+    ? String(preferredType).toLowerCase().trim()
+    : null;
+  const preferredModel = normalizedType
+    ? MODEL_BY_PLAN_TYPE[normalizedType]
+    : null;
+
+  if (preferredModel) {
+    const doc = await preferredModel
+      .findById(listingId)
+      .select("businessName title name slug")
+      .lean();
+    if (doc) {
+      const canonicalType =
+        LISTING_MODELS_WITH_TYPE.find((m) => m.Model === preferredModel)?.type ||
+        normalizedType;
+      return normalizeListingDoc(doc, canonicalType);
+    }
+  }
+
+  for (const { type, Model } of LISTING_MODELS_WITH_TYPE) {
+    if (Model === preferredModel) continue;
+    const doc = await Model.findById(listingId)
+      .select("businessName title name slug")
+      .lean();
+    if (doc) {
+      return normalizeListingDoc(doc, type);
+    }
+  }
+
+  return null;
+};
+
+const buildListingSnapshot = async (listingId, planType = null) => {
+  const listingInfo = listingId
+    ? await resolveListingInfo(listingId, planType)
+    : null;
+  if (listingInfo) {
+    return {
+      name: listingInfo.businessName,
+      slug: listingInfo.slug,
+      listingType: listingInfo.listingType,
+    };
+  }
+  return {
+    name: null,
+    slug: null,
+    listingType: planType || null,
+  };
+};
+
+const isListingAlreadyPaid = async (listingId, planType = "business") => {
+  if (!listingId) return false;
+  const normalizedType = String(planType || "business").toLowerCase().trim();
+  const Model = MODEL_BY_PLAN_TYPE[normalizedType] || BusinessListing;
+  const doc = await Model.findById(listingId).select("planStatus").lean();
+  return doc?.planStatus === "active";
+};
+
+const closeOtherActiveFlashDealsForListing = async (userId, listingId) => {
+  if (!userId || !listingId) return;
+  try {
+    await FlashDealClaim.updateMany(
+      { user: userId, listing: listingId, status: "active" },
+      { $set: { status: "expired" } },
+    );
+  } catch (err) {
+    console.warn("Could not close remaining flash deal claims:", err.message);
+  }
+};
+
+const findReusableCreatedOrder = async ({
+  userId,
+  planId,
+  listingId,
+  amountInSubunits,
+  flashDealClaimId = null,
+}) => {
+  const thirtyMinsAgo = new Date(Date.now() - 30 * 60 * 1000);
+  const query = {
+    user: userId,
+    plan: planId,
+    listing: listingId,
+    amountInSubunits,
+    status: "created",
+    "razorpay.orderId": { $ne: null },
+    createdAt: { $gte: thirtyMinsAgo },
+  };
+  if (flashDealClaimId) {
+    query.flashDealClaim = flashDealClaimId;
+  }
+  const existing = await Payment.findOne(query).sort({ createdAt: -1 });
+  if (!existing) return null;
+  return {
+    isFreePlan: false,
+    order: {
+      id: existing.razorpay.orderId,
+      amount: existing.amountInSubunits,
+      currency: existing.currency,
+    },
+    payment: existing,
+  };
+};
+
 /*
 |--------------------------------------------------------------------------
 | HELPER: UPDATE LISTING ON PAYMENT (or free-plan assignment)
@@ -111,7 +238,9 @@ export const createOrderService = async ({
   planId,
   listingId = null,
 }) => {
-  console.log("i am hit ");
+  if (!listingId) {
+    throw new Error("Listing ID is required");
+  }
   const plan = await Plan.findById(planId);
 
   if (!plan) {
@@ -145,6 +274,8 @@ export const createOrderService = async ({
   // Role 2/3 + first plan = free
   const isRoleBasedFreePlan = isFreeAccessRole && isFirstPlan;
 
+  const listingSnapshot = await buildListingSnapshot(listingId, plan.planType);
+
   /*
    * FREE PLAN
    */
@@ -161,6 +292,7 @@ export const createOrderService = async ({
       user: userId,
       plan: plan._id,
       listing: listingId,
+      listingSnapshot,
 
       planSnapshot: {
         name: plan.name,
@@ -200,25 +332,32 @@ export const createOrderService = async ({
   /*
    * PAID PLAN
    */
-  // Mark any old uncompleted 'created' payments for this user as superseded
-  // so we never reuse an expired Razorpay order ID or outdated subunit amount
+  const amountInSubunits = convertToSubunits(plan.price);
+  const reusable = await findReusableCreatedOrder({
+    userId,
+    planId: plan._id,
+    listingId,
+    amountInSubunits,
+  });
+  if (reusable) return reusable;
+
+  // Cancel any old uncompleted 'created' payments for this user+listing
+  // so we never leave stale pending orders when switching plans
   try {
     const cleanFilter = {
       user: userId,
       status: "created",
-    };
-    if (listingId) {
-      cleanFilter.$or = [
+      $or: [
         { listing: listingId },
         { listing: null },
         { listing: { $exists: false } },
-      ];
-    }
+      ],
+    };
     await Payment.updateMany(
       cleanFilter,
       {
         $set: {
-          status: "failed",
+          status: "cancelled",
           "notes.failureReason": "superseded_by_new_order",
         },
       },
@@ -227,7 +366,6 @@ export const createOrderService = async ({
     console.warn("Could not clean old created payments:", cleanErr.message);
   }
 
-  const amountInSubunits = convertToSubunits(plan.price);
   const receipt = generateReceipt();
 
   const order = await razorpayInstance.orders.create({
@@ -246,6 +384,7 @@ export const createOrderService = async ({
     user: userId,
     plan: plan._id,
     listing: listingId,
+    listingSnapshot,
 
     planSnapshot: {
       name: plan.name,
@@ -326,6 +465,11 @@ export const verifyPaymentService = async ({
     await markClaimPurchased(payment.flashDealClaim);
   }
 
+  // Close any other active flash deal claims for this paid listing
+  if (payment.amount > 0 && payment.listing) {
+    await closeOtherActiveFlashDealsForListing(payment.user, payment.listing);
+  }
+
   return { payment, listing };
 };
 
@@ -369,6 +513,11 @@ export const handleWebhookService = async (webhookBody) => {
     if (payment.flashDealClaim) {
       await markClaimPurchased(payment.flashDealClaim);
     }
+
+    // Close any other active flash deal claims for this paid listing
+    if (payment.amount > 0 && payment.listing) {
+      await closeOtherActiveFlashDealsForListing(payment.user, payment.listing);
+    }
   }
 
   if (event === "payment.failed") {
@@ -404,25 +553,72 @@ export const getAllPaymentsService = async ({
   if (minAmount) filter.amount = { $gt: parseFloat(minAmount) };
   if (search) {
     const regex = new RegExp(search, "i");
-    filter.$or = [
+    const orFilters = [
       { "razorpay.orderId": regex },
       { "razorpay.paymentId": regex },
       { "planSnapshot.name": regex },
+      { "listingSnapshot.name": regex },
       { receipt: regex },
     ];
+    if (isAdmin) {
+      const matchedUsers = await User.find({
+        $or: [{ name: regex }, { email: regex }],
+      })
+        .select("_id")
+        .lean();
+      if (matchedUsers.length > 0) {
+        orFilters.push({ user: { $in: matchedUsers.map((u) => u._id) } });
+      }
+    }
+    filter.$or = orFilters;
   }
 
-  const [payments, total] = await Promise.all([
+  const [rawPayments, total] = await Promise.all([
     Payment.find(filter)
       .populate("user", "name email")
-      .populate("listing", "businessName slug")
-      .populate("plan", "name")
+      .populate("plan", "name planType")
+      .populate("flashDealClaim", "listing planType")
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean(),
     Payment.countDocuments(filter),
   ]);
+
+  const payments = await Promise.all(
+    rawPayments.map(async (p) => {
+      const effectiveListingId = p.listing || p.flashDealClaim?.listing || null;
+      const preferredType =
+        p.notes?.planType ||
+        p.listingSnapshot?.listingType ||
+        p.plan?.planType ||
+        p.flashDealClaim?.planType ||
+        null;
+
+      let resolvedListing = effectiveListingId
+        ? await resolveListingInfo(effectiveListingId, preferredType)
+        : null;
+
+      if (!resolvedListing && p.listingSnapshot?.name) {
+        resolvedListing = {
+          _id: effectiveListingId || null,
+          businessName: p.listingSnapshot.name,
+          slug: p.listingSnapshot.slug || null,
+          listingType: p.listingSnapshot.listingType || preferredType,
+        };
+      }
+
+      return {
+        ...p,
+        listing: resolvedListing,
+        listingType:
+          resolvedListing?.listingType ||
+          p.listingSnapshot?.listingType ||
+          preferredType ||
+          null,
+      };
+    }),
+  );
 
   return {
     payments,
@@ -449,6 +645,17 @@ export const createFlashDealOrderService = async ({
   if (!deal.isActive) throw new Error("This deal is no longer available");
 
   const finalListingId = listingId || claim.listing;
+  if (!finalListingId) {
+    throw new Error("Listing ID is required to purchase a flash deal");
+  }
+  const effectivePlanType = claim.planType || plan.planType;
+  if (await isListingAlreadyPaid(finalListingId, effectivePlanType)) {
+    throw new Error("This listing already has an active paid plan.");
+  }
+  const listingSnapshot = await buildListingSnapshot(
+    finalListingId,
+    effectivePlanType,
+  );
 
   /* FREE FLASH DEAL (dealPrice === 0) */
   if (deal.dealPrice === 0) {
@@ -456,6 +663,7 @@ export const createFlashDealOrderService = async ({
       user: userId,
       plan: plan._id,
       listing: finalListingId,
+      listingSnapshot,
       flashDealClaim: claim._id,
       planSnapshot: {
         name: `${deal.name} — ${plan.name}`,
@@ -484,6 +692,16 @@ export const createFlashDealOrderService = async ({
   }
 
   /* PAID FLASH DEAL */
+  const amountInSubunits = convertToSubunits(deal.dealPrice);
+  const reusable = await findReusableCreatedOrder({
+    userId,
+    planId: plan._id,
+    listingId: finalListingId,
+    amountInSubunits,
+    flashDealClaimId: claim._id,
+  });
+  if (reusable) return reusable;
+
   try {
     await Payment.updateMany(
       {
@@ -491,12 +709,12 @@ export const createFlashDealOrderService = async ({
         status: "created",
         $or: [
           { flashDealClaim: claim._id },
-          { plan: plan._id },
+          { listing: finalListingId },
         ],
       },
       {
         $set: {
-          status: "failed",
+          status: "cancelled",
           "notes.failureReason": "superseded_by_new_order",
         },
       },
@@ -505,7 +723,6 @@ export const createFlashDealOrderService = async ({
     console.warn("Could not clean old flash deal created payments:", cleanErr.message);
   }
 
-  const amountInSubunits = convertToSubunits(deal.dealPrice);
   const receipt = generateReceipt();
 
   const order = await razorpayInstance.orders.create({
@@ -528,6 +745,7 @@ export const createFlashDealOrderService = async ({
     user: userId,
     plan: plan._id,
     listing: finalListingId,
+    listingSnapshot,
     flashDealClaim: claim._id,
     planSnapshot: {
       name: `${deal.name} — ${plan.name}`,

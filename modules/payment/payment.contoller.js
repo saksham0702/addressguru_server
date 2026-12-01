@@ -25,6 +25,13 @@ export const createPayment = async (req, res) => {
       });
     }
 
+    if (!listing_id) {
+      return res.status(400).json({
+        success: false,
+        message: "Listing ID is required",
+      });
+    }
+
     const { order, payment, isFreePlan } = await createOrderService({
       userId: req.user.id,
       planId: plan_id,
