@@ -9,6 +9,7 @@ import * as chatService from "./services/whatsappChat.js";
 
 export async function getStatus(req, res) {
   try {
+    res.set("Cache-Control", "no-store");
     const status = await clientService.getStatus();
     return res.status(200).json({ success: true, data: status });
   } catch (err) {
@@ -18,6 +19,7 @@ export async function getStatus(req, res) {
 
 export async function getQr(req, res) {
   try {
+    res.set("Cache-Control", "no-store");
     const qr = await clientService.getQr();
     return res.status(200).json({ success: true, data: { qr } });
   } catch (err) {
