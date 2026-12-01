@@ -157,10 +157,20 @@ export const attachListingToClaim = async ({ userId, claimId, listingId }) => {
   );
 };
 
+const isListingPaid = async (listingId, planType = "business") => {
+  if (!listingId) return false;
+  const Model = MODEL_BY_PLAN_TYPE[String(planType || "business").toLowerCase().trim()] || BusinessListing;
+  const doc = await Model.findById(listingId).select("planStatus").lean();
+  if (doc?.planStatus === "active") return true;
+  return false;
+};
+
 /*
 |--------------------------------------------------------------------------
 | GET ALL ACTIVE CLAIMS FOR DASHBOARD
 |--------------------------------------------------------------------------
+| Only returns claims whose listing exists and is NOT already on a paid
+| (active) plan — i.e. user has not paid yet or selected the free plan.
 */
 export const getMyActiveFlashDeals = async (userId) => {
   const claims = await FlashDealClaim.find({
@@ -173,35 +183,36 @@ export const getMyActiveFlashDeals = async (userId) => {
     if (!claim.deal) continue;
     claim = await settleClaim(claim);
     if (claim.status !== "active") continue;
+    if (!claim.listing) continue;
 
     let listingDetails = null;
-    if (claim.listing) {
-      const Model =
-        MODEL_BY_PLAN_TYPE[claim.planType || "business"] || BusinessListing;
-      if (Model) {
-        const listingDoc = await Model.findById(claim.listing)
-          .populate("category", "name category_name categoryName slug")
-          .select("slug businessName title name category");
-        if (listingDoc) {
-          const catName =
-            listingDoc.category?.name ||
-            listingDoc.category?.category_name ||
-            listingDoc.category?.categoryName ||
-            "";
-          listingDetails = {
-            _id: listingDoc._id,
-            slug: listingDoc.slug,
-            categoryId: listingDoc.category?._id || listingDoc.category,
-            categoryName: catName,
-            // The name field differs by listing type; cover common keys
-            listingName:
-              listingDoc.businessName ||
-              listingDoc.title ||
-              listingDoc.name ||
-              null,
-          };
-        }
-      }
+    const Model =
+      MODEL_BY_PLAN_TYPE[claim.planType || "business"] || BusinessListing;
+    if (Model) {
+      const listingDoc = await Model.findById(claim.listing)
+        .populate("category", "name category_name categoryName slug")
+        .select("slug businessName title name category planStatus");
+      if (!listingDoc) continue;
+      // Hide flash deals if user has already paid for this listing
+      if (listingDoc.planStatus === "active") continue;
+
+      const catName =
+        listingDoc.category?.name ||
+        listingDoc.category?.category_name ||
+        listingDoc.category?.categoryName ||
+        "";
+      listingDetails = {
+        _id: listingDoc._id,
+        slug: listingDoc.slug,
+        categoryId: listingDoc.category?._id || listingDoc.category,
+        categoryName: catName,
+        // The name field differs by listing type; cover common keys
+        listingName:
+          listingDoc.businessName ||
+          listingDoc.title ||
+          listingDoc.name ||
+          null,
+      };
     }
 
     results.push({
@@ -243,7 +254,15 @@ export const markClaimPurchased = async (claimId) => {
 | same unique-index / race-condition handling as checkFlashDealForUser).
 | Timer starts as soon as a claim is created on this first call.
 */
-export const getActiveFlashDealsForUser = async ({ userId, planType }) => {
+export const getActiveFlashDealsForUser = async ({
+  userId,
+  planType,
+  listingId = null,
+}) => {
+  if (listingId && (await isListingPaid(listingId, planType))) {
+    return [];
+  }
+
   const deals = await FlashDeal.find({ isActive: true, planType }).populate(
     "basePlan",
   );
@@ -258,7 +277,13 @@ export const getActiveFlashDealsForUser = async ({ userId, planType }) => {
 
     if (claim) {
       claim = await settleClaim(claim);
-      if (claim.status === "active") results.push(serializeClaim(claim, deal));
+      if (claim.status === "active") {
+        if (listingId && !claim.listing) {
+          claim.listing = listingId;
+          await claim.save();
+        }
+        results.push(serializeClaim(claim, deal));
+      }
       continue;
     }
 
@@ -277,6 +302,7 @@ export const getActiveFlashDealsForUser = async ({ userId, planType }) => {
       claim = await FlashDealClaim.create({
         user: userId,
         deal: deal._id,
+        listing: listingId || null,
         planType,
         startedAt: now,
         expiresAt: new Date(now.getTime() + deal.durationMinutes * 60000),

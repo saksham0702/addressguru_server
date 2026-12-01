@@ -27,6 +27,7 @@ export const login = async (req, res) => {
     const user = await User.findOne({
       email,
       deletedAt: null,
+      isDeleted: { $ne: true },
     });
 
     if (!user) {
@@ -264,8 +265,10 @@ export const register = async (req, res) => {
       // preferences and others can be added as needed
     } = value;
 
-    // check duplicate email
-    const existing = await User.findOne({ email });
+    const activeFilter = { deletedAt: null, isDeleted: { $ne: true } };
+
+    // check duplicate email among active users
+    const existing = await User.findOne({ email, ...activeFilter });
     if (existing) {
       return successData(
         res,
@@ -280,18 +283,21 @@ export const register = async (req, res) => {
       ? rawCc
       : `+${rawCc.replace(/\D/g, "")}`;
 
-    // check duplicate phone if provided
-    if (phone) {
-      const code = formattedCc;
-      const fullPhone = `${code}${phone}`;
-      const existingPhone = await User.findOne({
-        $or: [
+    const phoneVariants = phone
+      ? [
           { phone },
-          { phone: fullPhone },
+          { phone: `${formattedCc}${phone}` },
           ...(phone.startsWith("+")
             ? [{ phone: phone.replace(/^\+\d{1,4}/, "") }]
             : []),
-        ],
+        ]
+      : [];
+
+    // check duplicate phone among active users if provided
+    if (phone) {
+      const existingPhone = await User.findOne({
+        ...activeFilter,
+        $or: phoneVariants,
       });
       if (existingPhone) {
         return successData(
@@ -303,8 +309,27 @@ export const register = async (req, res) => {
       }
     }
 
+    // Check if a soft-deleted user holds this email so we can reactivate cleanly
+    const deletedUserByEmail = await User.findOne({
+      email,
+      $or: [{ deletedAt: { $ne: null } }, { isDeleted: true }],
+    });
+
+    // Free up phone from any other soft-deleted user to avoid E11000 unique index collision
+    if (phone) {
+      await User.updateMany(
+        {
+          ...(deletedUserByEmail ? { _id: { $ne: deletedUserByEmail._id } } : {}),
+          $or: [{ deletedAt: { $ne: null } }, { isDeleted: true }],
+          $and: [{ $or: phoneVariants }],
+        },
+        { $unset: { phone: 1 } },
+      );
+    }
+
     // hash password
     const hashedPassword = await bcrypt.hash(password, 10);
+    const otp = generateOTP();
 
     // Build user payload matching your User schema
     const userPayload = {
@@ -328,23 +353,23 @@ export const register = async (req, res) => {
         source: "Direct Register (/register)",
       },
       status: true,
+      deletedAt: null,
+      isDeleted: false,
+      verified_email: false,
+      verified_phone: false,
+      otp,
+      otpCreatedAt: new Date(),
       lastActive: Date.now(),
     };
 
-    // Create user
-    const user = await User.create(userPayload);
-
-    // Log activity (optional)
-    // try {
-    //   await addUserLog(user, req);
-    // } catch (e) {
-    //   console.warn("logActivity failed:", e?.message || e);
-    // }
-
-    const otp = generateOTP();
-    user.otp = otp;
-    user.otpCreatedAt = new Date();
-    await user.save();
+    // Reactivate soft-deleted account or create new user
+    const user = deletedUserByEmail
+      ? await User.findByIdAndUpdate(
+          deletedUserByEmail._id,
+          { $set: userPayload },
+          { new: true },
+        )
+      : await User.create(userPayload);
 
     console.log("OTP ::--->>", otp);
 
