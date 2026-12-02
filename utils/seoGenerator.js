@@ -14,8 +14,9 @@ import City from "../model/CitiesSchema.js";
  *       - Property: "{propertyTitle} - {categoryName} is available at {localityName}, {cityName} for {purpose}."
  */
 export async function autoGenerateSeo({
-  type = "business", // "business" | "marketplace" | "property"
+  type = "business", // "business" | "marketplace" | "property" | "job"
   title = "",
+  companyName = "",
   description = "",
   categoryId = null,
   categoryName: passedCatName = "",
@@ -25,16 +26,6 @@ export async function autoGenerateSeo({
   purpose = "rent",
   existingSeo = {},
 }) {
-  const seoTitle = existingSeo?.title?.trim() || title?.trim() || "";
-
-  // If description already explicitly provided by admin, keep it
-  if (existingSeo?.description && existingSeo.description.trim().length > 10) {
-    return {
-      title: seoTitle,
-      description: existingSeo.description.trim(),
-    };
-  }
-
   // Resolve Category Name
   let resolvedCategoryName = passedCatName || "";
   if (!resolvedCategoryName && categoryId) {
@@ -59,8 +50,29 @@ export async function autoGenerateSeo({
 
   const loc = locality?.trim() || "";
   const city = resolvedCityName?.trim() || "";
-  const locationText = loc && city ? `${loc}, ${city}` : loc || city || "UAE";
+  const locationParts = [loc, city].filter(Boolean);
+  const locationText = locationParts.length > 0 ? locationParts.join(", ") : "UAE";
   const catText = resolvedCategoryName?.trim() || "";
+  const companyText = companyName?.trim() || "";
+
+  let seoTitle = existingSeo?.title?.trim() || "";
+  if (!seoTitle) {
+    if (type === "job") {
+      seoTitle = [title?.trim(), companyText, locationParts.join(", ")]
+        .filter(Boolean)
+        .join(" - ");
+    } else {
+      seoTitle = title?.trim() || "";
+    }
+  }
+
+  // If description already explicitly provided, keep it
+  if (existingSeo?.description && existingSeo.description.trim().length > 10) {
+    return {
+      title: seoTitle,
+      description: existingSeo.description.trim(),
+    };
+  }
 
   // Deterministic fallback templates
   let fallbackDesc = "";
@@ -75,6 +87,11 @@ export async function autoGenerateSeo({
     fallbackDesc = catText
       ? `${title} - ${catText} is available at ${locationText} for ${formattedPurpose}.`
       : `${title} is available at ${locationText} for ${formattedPurpose}.`;
+  } else if (type === "job") {
+    const atCompany = companyText ? ` at ${companyText}` : "";
+    fallbackDesc = catText
+      ? `${title}${atCompany} (${catText}) in ${locationText}. Apply now.`
+      : `${title}${atCompany} in ${locationText}. Apply now.`;
   } else {
     fallbackDesc = `${title} available in ${locationText}.`;
   }

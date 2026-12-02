@@ -76,10 +76,21 @@ export const updateFlashDeal = async (req, res) => {
     ];
     const update = {};
     for (const key of allowed) {
-      if (req.body[key] !== undefined) update[key] = req.body[key];
+      if (req.body[key] !== undefined) {
+        if (key === "name" || key === "badgeText" || key === "description") {
+          update[key] = String(req.body[key]).trim();
+        } else if (key === "dealPrice" || key === "durationMinutes") {
+          update[key] = Number(req.body[key]);
+        } else {
+          update[key] = req.body[key];
+        }
+      }
     }
 
-    const deal = await FlashDeal.findByIdAndUpdate(id, update, { new: true });
+    const deal = await FlashDeal.findByIdAndUpdate(id, update, {
+      new: true,
+      runValidators: true,
+    }).populate("basePlan", "name price theme flags");
     if (!deal) return errorData(res, 404, false, "Deal not found");
 
     return successData(res, 200, true, "Deal updated", { deal });
