@@ -24,6 +24,7 @@ import {
   resolveActorMeta,
   sendStructuredError,
 } from "../utils/listingFormHelper.js";
+import { autoGenerateSeo } from "../utils/seoGenerator.js";
 
 export const saveJobStep = async (req, res) => {
   try {
@@ -388,9 +389,32 @@ export const saveJobStep = async (req, res) => {
         }
       }
 
-      const effectiveSeoTitle = (
-        seo_title !== undefined ? String(seo_title) : job.seo?.title || ""
-      ).trim();
+      const rawSeoTitle =
+        seo_title !== undefined ? String(seo_title).trim() : job.seo?.title?.trim() || "";
+      const rawSeoDesc =
+        seo_description !== undefined
+          ? String(seo_description).trim()
+          : job.seo?.description?.trim() || "";
+
+      const generatedSeo =
+        !rawSeoTitle || !rawSeoDesc
+          ? await autoGenerateSeo({
+              type: "job",
+              title: job.title,
+              companyName: job.company?.name || "",
+              description: job.description,
+              categoryId: job.category,
+              cityId: job.company?.city || job.location?.city || null,
+              locality: job.company?.locality || job.localities?.[0] || "",
+              existingSeo: {
+                title: rawSeoTitle,
+                description: rawSeoDesc,
+              },
+            })
+          : { title: rawSeoTitle, description: rawSeoDesc };
+
+      let effectiveSeoTitle = generatedSeo.title || rawSeoTitle;
+      const effectiveSeoDesc = generatedSeo.description || rawSeoDesc;
 
       if (effectiveSeoTitle) {
         const duplicateMeta = await Job.findOne({
@@ -401,22 +425,24 @@ export const saveJobStep = async (req, res) => {
           .select("_id")
           .lean();
         if (duplicateMeta) {
-          return sendStructuredError(
-            res,
-            409,
-            "Listing of this name already exists",
-            {
-              seo_title:
-                "Listing of this name already exists (meta title must be unique)",
-            },
-          );
+          if (rawSeoTitle) {
+            return sendStructuredError(
+              res,
+              409,
+              "Listing of this name already exists",
+              {
+                seo_title:
+                  "Listing of this name already exists (meta title must be unique)",
+              },
+            );
+          }
+          effectiveSeoTitle = `${effectiveSeoTitle} (${String(job._id).slice(-4)})`;
         }
       }
 
       job.seo = {
         title: effectiveSeoTitle || job.seo?.title,
-        description:
-          seo_description !== undefined ? seo_description : job.seo?.description,
+        description: effectiveSeoDesc || job.seo?.description,
         keywords: seo_keywords
           ? Array.isArray(seo_keywords)
             ? seo_keywords
