@@ -1706,6 +1706,22 @@ export const getListingBySlug = async (req, res) => {
 
     if (!listing) return errorData(res, 404, false, "Listing not found");
 
+    const requesterId = req.user?.id || req.user?._id;
+    const isOwner =
+      requesterId &&
+      listing.createdBy &&
+      String(listing.createdBy) === String(requesterId);
+    const isEditMode = req.query?.forEdit === "true";
+
+    // Public/shared links to unapproved listings must return 404
+    if (
+      listing.status !== "approved" &&
+      !isAdminOrEditor &&
+      !(isOwner && isEditMode)
+    ) {
+      return errorData(res, 404, false, "Listing not found");
+    }
+
     // Clean, validate and deduplicate additionalFields
     if (Array.isArray(listing.additionalFields)) {
       const seenLabels = new Set();
@@ -1756,12 +1772,6 @@ export const getListingBySlug = async (req, res) => {
     }
 
     // ── PLAN-BASED FEATURE GATING ──────────────────────────────────────────
-    const requesterId = req.user?.id || req.user?._id;
-    const isOwner =
-      requesterId &&
-      listing.createdBy &&
-      String(listing.createdBy) === String(requesterId);
-    const isEditMode = req.query?.forEdit === "true";
     const bypassPublicPlanGate = isAdminOrEditor || (isOwner && isEditMode);
 
     applyBusinessPlanGating(listing, { bypassPublicPlanGate });
