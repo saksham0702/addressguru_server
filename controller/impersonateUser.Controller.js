@@ -73,12 +73,8 @@ export const impersonateUser = async (req, res) => {
     targetUser.isOnline = true;
     await targetUser.save();
 
-    // Set user authToken cookie for 10 minutes
-    res.cookie("authToken", impersonationToken, COOKIE_OPTIONS(10 * 60 * 1000));
-    if (adminBackupToken) {
-      res.cookie("adminBackupToken", adminBackupToken, COOKIE_OPTIONS(24 * 60 * 60 * 1000));
-    }
-
+    // Do NOT overwrite shared browser cookies (authToken) so the admin tab keeps its own session.
+    // The impersonated tab receives authToken in the JSON response and stores it in tab-scoped sessionStorage.
     return successData(res, 200, true, "Impersonation session created successfully", {
       authToken: impersonationToken,
       adminBackupToken,
@@ -110,8 +106,6 @@ export const exitImpersonation = async (req, res) => {
       req.headers["x-admin-backup-token"] ||
       req.body?.adminBackupToken;
 
-    // Clear user impersonation cookie
-    res.clearCookie("authToken");
     res.clearCookie("adminBackupToken");
 
     if (backupToken) {

@@ -16,7 +16,7 @@ import {
 import { setUploadFolder } from "../middleware/setUploadFolder.js";
 import upload from "../middleware/multerConfig.js";
 import { validateMarketplaceStep } from "../middleware/validateMarketplace.js";
-import { authenticate } from "../middleware/userAuth.js";
+import { authenticate, optionalAuth } from "../middleware/userAuth.js";
 const router = express.Router();
 
 router.post(
@@ -39,7 +39,7 @@ router.put(
 
 router.get("/get-all-listings", getAllMarketplaceListings);
 router.get("/get-marketplace-by-user", authenticate, getMarketplaceListingByUser);
-router.get("/get-listing-by-slug/:slug", getMarketplaceListingBySlug);
+router.get("/get-listing-by-slug/:slug", optionalAuth, getMarketplaceListingBySlug);
 router.patch("/mark-as-sold/:slug", authenticate, markMarketplaceListingAsSold);
 router.delete("/delete-listing/:slug", authenticate, deleteMarketplaceListing);
 router.put(

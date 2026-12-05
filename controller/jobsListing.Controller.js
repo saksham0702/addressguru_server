@@ -857,6 +857,29 @@ export const getJobById = async (req, res) => {
         slug: slug,
       });
 
+    const userRoles = Array.isArray(req.user?.roles)
+      ? req.user.roles.map(Number)
+      : req.user?.role
+        ? [Number(req.user.role)]
+        : [];
+    const isAdminOrEditor = userRoles.some((r) => [1, 2].includes(r));
+    const requesterId = req.user?.id || req.user?._id;
+    const isOwner =
+      requesterId &&
+      job.createdBy &&
+      String(job.createdBy) === String(requesterId);
+    const isEditMode = req.query?.forEdit === "true";
+
+    if (
+      job.status !== "approved" &&
+      !isAdminOrEditor &&
+      !(isOwner && isEditMode)
+    ) {
+      return errorData(res, 404, false, "Job not found", {
+        slug: slug,
+      });
+    }
+
     return successData(res, 200, true, "Job fetched successfully", job);
   } catch (error) {
     console.warn("Job fetch err:", error);

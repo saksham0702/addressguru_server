@@ -670,6 +670,27 @@ export const getMarketplaceListingBySlug = async (req, res) => {
 
     if (!listing) return errorData(res, 404, false, "Listing not found");
 
+    const userRoles = Array.isArray(req.user?.roles)
+      ? req.user.roles.map(Number)
+      : req.user?.role
+        ? [Number(req.user.role)]
+        : [];
+    const isAdminOrEditor = userRoles.some((r) => [1, 2].includes(r));
+    const requesterId = req.user?.id || req.user?._id;
+    const isOwner =
+      requesterId &&
+      listing.createdBy &&
+      String(listing.createdBy) === String(requesterId);
+    const isEditMode = req.query?.forEdit === "true";
+
+    if (
+      listing.status !== "approved" &&
+      !isAdminOrEditor &&
+      !(isOwner && isEditMode)
+    ) {
+      return errorData(res, 404, false, "Listing not found");
+    }
+
     return successData(res, 200, true, "Listing fetched successfully", listing);
   } catch (error) {
     console.warn("Marketplace listing fetch error:", error);

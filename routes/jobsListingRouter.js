@@ -16,7 +16,7 @@ import {
   getSavedJobs,
 } from "../controller/jobsListing.Controller.js";
 import upload from "../middleware/multerConfig.js";
-import { authenticate } from "../middleware/userAuth.js";
+import { authenticate, optionalAuth } from "../middleware/userAuth.js";
 import {
   getEducationLevels,
   getExperienceLevels,
@@ -51,7 +51,7 @@ router
 
 router.get("/get-all-jobs", getAllJobsWithPaginationAndFilters);
 router.get("/get-jobs-by-user", authenticate, getAllJobsByUser);
-router.get("/get-job/:slug", getJobById);
+router.get("/get-job/:slug", optionalAuth, getJobById);
 router.delete("/delete-job/:slug", authenticate, deleteJob);
 router.get("/last-company-details", authenticate, getLastJobCompanyDetails);
 

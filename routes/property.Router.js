@@ -19,7 +19,7 @@ import {
 import { setUploadFolder } from "../middleware/setUploadFolder.js";
 import upload from "../middleware/multerConfig.js";
 import { validatePropertyStep } from "../middleware/validateProperty.js";
-import { authenticate } from "../middleware/userAuth.js";
+import { authenticate, optionalAuth } from "../middleware/userAuth.js";
 import { getPropertyAdditionalFields } from "../controller/property.Controller.js";
 
 const router = express.Router();
@@ -46,7 +46,7 @@ router.put(
 
 router.get("/get-all-listings", getAllPropertiesWithPaginationAndFilters);
 router.get("/get-property-by-user", authenticate, getPropertyListingByUser);
-router.get("/get-listing-by-slug/:slug", getPropertyListingBySlug);
+router.get("/get-listing-by-slug/:slug", optionalAuth, getPropertyListingBySlug);
 router.patch("/mark-as-sold/:slug", authenticate, markPropertyListingAsSold);
 router.delete("/delete-listing/:slug", authenticate, deletePropertyListing);
 router.put("/:id/status", authenticate, updatePropertyListingStatus);
