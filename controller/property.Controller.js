@@ -888,7 +888,7 @@ export const getPropertyListingBySlug = async (req, res) => {
     if (
       listing.status !== "approved" &&
       !isAdminOrEditor &&
-      !(isOwner && isEditMode)
+      !isOwner
     ) {
       return errorData(res, 404, false, "Listing not found");
     }

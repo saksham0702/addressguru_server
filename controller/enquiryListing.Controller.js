@@ -73,9 +73,15 @@ export const sendEnquiry = async (req, res) => {
     }
 
     try {
-      await listing.constructor.findByIdAndUpdate(listing._id, {
-        $inc: { "stats.enquiries": 1 },
-      });
+      const incFields = { "stats.enquiries": 1 };
+      if (modelName === "PropertyListing" || modelName === "MarketplaceListing") {
+        incFields.leads = 1;
+      }
+      await listing.constructor.findByIdAndUpdate(
+        listing._id,
+        { $inc: incFields },
+        { timestamps: false }
+      );
     } catch (e) {}
 
     // ── Send mail to listing owner ─────────────────────────────────────────

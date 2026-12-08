@@ -18,10 +18,24 @@ const allowedRoleAlternatives = Array.from(
  * Joi validation schema matching the User mongoose schema fields that are
  * relevant for registration.
  */
+const LINK_IN_NAME_REGEX =
+  /(?:https?:\/\/|ftp:\/\/|www\.)\S+|\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|net|org|io|co|ae|in|uk|us|info|biz|me|xyz|app|dev|ai|online|site|store|shop|tech|club|pro|gov|edu|ru|de|fr|ca|au|pk|sa|qa|kw|bh|om|tv|cc|gg|ly|to|link|click)\b/i;
+
 export const validateUser = Joi.object({
-  name: Joi.string().trim().min(1).optional().messages({
-    "string.empty": "Name must not be empty",
-  }),
+  name: Joi.string()
+    .trim()
+    .min(1)
+    .optional()
+    .custom((val, helpers) => {
+      if (LINK_IN_NAME_REGEX.test(val)) {
+        return helpers.error("string.noLinks");
+      }
+      return val;
+    })
+    .messages({
+      "string.empty": "Name must not be empty",
+      "string.noLinks": "Name cannot contain links or website URLs.",
+    }),
 
   email: Joi.string().email().lowercase().required().messages({
     "string.empty": "Email is required.",

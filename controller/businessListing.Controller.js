@@ -22,6 +22,7 @@ import DigestMailLog from "../model/digestMailLogSchema.js";
 import ListingStats from "../model/listingStatsSchema.js";
 import ReviewListing from "../model/reviewListingSchema.js";
 import Room from "../model/roomsSchema.js";
+import Plan from "../model/plansSchema.js";
 import { buildSearchText } from "../modules/search/search.utils.js";
 import { applyBusinessPlanGating } from "../utils/planAccess.js";
 import FollowUp from "../model/followUpSchema.js";
@@ -1466,46 +1467,100 @@ export const getListingsByCategoryAndCity = async (req, res) => {
       }
     }
 
-    // Sort options
-    let sortOption = { createdAt: -1 };
-    if (sort_by === "oldest") sortOption = { createdAt: 1 };
-    else if (sort_by === "popular") sortOption = { views: -1 };
-    else if (sort_by === "rating_desc") sortOption = { createdAt: -1 };
-    else if (sort_by === "rating_asc") sortOption = { createdAt: 1 };
-
     // Pagination
     const pageNumber = Math.max(1, Number(page));
     const limitNumber = Math.min(50, Math.max(1, Number(limit)));
     const skip = (pageNumber - 1) * limitNumber;
 
-    const [listings, total] = await Promise.all([
+    // Fetch lightweight listing metadata + plans so we can rank by active plan price
+    // (most expensive paid plan first -> lesser -> free) and randomize within each tier
+    const [plans, listingMeta] = await Promise.all([
+      Plan.find().select("_id price slug name").lean(),
       BusinessListing.find(filter)
-        .select(
-          "businessName slug logo images businessAddress locality workingHours description " +
-            "category subCategory city countryCode mobileNumber " +
-            "facilities services courses paymentModes additionalFields " +
-            "isVerified isPublished status createdAt views plan planStatus planExpiryDate paymentStatus",
-        )
-        .populate("category", "name slug seo")
-        .populate("subCategory", "name slug")
-        .populate("city", "name slug")
-        .populate("facilities", "name iconSvg")
-        .populate("services", "name iconSvg")
-        .populate("courses", "name iconSvg")
-        .populate("paymentModes", "name _id")
-        .populate(
-          "plan",
-          "flags name slug theme planCode price displayOrder tableFeatures",
-        )
-        .sort({
-          plan: -1,
-          ...sortOption,
-        })
-        .skip(skip)
-        .limit(limitNumber)
+        .select("_id plan planStatus planExpiryDate paymentStatus createdAt views")
         .lean(),
-      BusinessListing.countDocuments(filter),
     ]);
+
+    const planMap = new Map(plans.map((p) => [p._id.toString(), p]));
+    const now = new Date();
+
+    const ranked = listingMeta.map((item) => {
+      const planObj = item.plan ? planMap.get(item.plan.toString()) : null;
+      const isExpired =
+        item.planStatus === "expired" ||
+        Boolean(item.planExpiryDate && new Date(item.planExpiryDate) < now);
+      const isFreeSlug =
+        planObj?.slug === "free-plan" ||
+        planObj?.slug === "free" ||
+        (typeof planObj?.name === "string" && /^free\b/i.test(planObj.name.trim()));
+      const isPaidStatus =
+        item.planStatus === "admin_assigned" ||
+        item.planStatus === "role_free" ||
+        item.paymentStatus === "paid" ||
+        (item.planStatus === "active" && !isExpired);
+
+      const rawPrice = Number(planObj?.price || 0);
+      const tierPrice =
+        !planObj || isExpired || isFreeSlug || (rawPrice <= 0 && !isPaidStatus)
+          ? 0
+          : rawPrice;
+
+      return {
+        id: item._id,
+        tierPrice,
+        createdAt: item.createdAt ? new Date(item.createdAt).getTime() : 0,
+        views: Number(item.views || 0),
+        rand: Math.random(),
+      };
+    });
+
+    ranked.sort((a, b) => {
+      if (b.tierPrice !== a.tierPrice) {
+        return b.tierPrice - a.tierPrice;
+      }
+      if (sort_by === "oldest" || sort_by === "rating_asc") {
+        return a.createdAt - b.createdAt;
+      }
+      if (sort_by === "popular") {
+        return b.views - a.views;
+      }
+      if (sort_by === "rating_desc") {
+        return b.createdAt - a.createdAt;
+      }
+      // Default: randomize within the same plan tier (and randomize all free listings)
+      return a.rand - b.rand;
+    });
+
+    const total = ranked.length;
+    const pageIds = ranked.slice(skip, skip + limitNumber).map((r) => r.id);
+
+    const rawListings =
+      pageIds.length > 0
+        ? await BusinessListing.find({ _id: { $in: pageIds } })
+            .select(
+              "businessName slug logo images businessAddress locality workingHours description " +
+                "category subCategory city countryCode mobileNumber " +
+                "facilities services courses paymentModes additionalFields " +
+                "isVerified isPublished status createdAt views plan planStatus planExpiryDate paymentStatus",
+            )
+            .populate("category", "name slug seo")
+            .populate("subCategory", "name slug")
+            .populate("city", "name slug")
+            .populate("facilities", "name iconSvg")
+            .populate("services", "name iconSvg")
+            .populate("courses", "name iconSvg")
+            .populate("paymentModes", "name _id")
+            .populate(
+              "plan",
+              "flags name slug theme planCode price displayOrder tableFeatures",
+            )
+            .lean()
+        : [];
+
+    const listingById = new Map(rawListings.map((l) => [l._id.toString(), l]));
+    const listings = pageIds
+      .map((id) => listingById.get(id.toString()))
+      .filter(Boolean);
 
     const totalPages = Math.ceil(total / limitNumber);
     const listingIds = listings.map((l) => l._id);
@@ -1713,11 +1768,12 @@ export const getListingBySlug = async (req, res) => {
       String(listing.createdBy) === String(requesterId);
     const isEditMode = req.query?.forEdit === "true";
 
-    // Public/shared links to unapproved listings must return 404
+    // Public/shared links to unapproved listings return 404,
+    // while logged-in owner, admin, or editor can preview them.
     if (
       listing.status !== "approved" &&
       !isAdminOrEditor &&
-      !(isOwner && isEditMode)
+      !isOwner
     ) {
       return errorData(res, 404, false, "Listing not found");
     }

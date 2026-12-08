@@ -186,6 +186,9 @@ const propertyListingSchema = new mongoose.Schema(
       default: null,
     },
     views: { type: Number, default: 0 },
+    calls: { type: Number, default: 0 },
+    whatsapp: { type: Number, default: 0 },
+    leads: { type: Number, default: 0 },
     cityNameLower: {
       type: String,
       index: true,
