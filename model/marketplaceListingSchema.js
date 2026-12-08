@@ -113,6 +113,9 @@ const marketplaceListingSchema = new mongoose.Schema(
     isPublished: { type: Boolean, default: false },
     isSold: { type: Boolean, default: false },
     views: { type: Number, default: 0 },
+    calls: { type: Number, default: 0 },
+    whatsapp: { type: Number, default: 0 },
+    leads: { type: Number, default: 0 },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
 
     // ── Form Update Tracking (only set when edited/updated via form steps) ─

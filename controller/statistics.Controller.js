@@ -62,6 +62,29 @@ export const trackEvent = async (req, res) => {
           { $inc: { views: 1 } },
           { timestamps: false }
         );
+      } else if (
+        listingModel === "PropertyListing" ||
+        listingModel === "MarketplaceListing"
+      ) {
+        if (eventType === "call") {
+          await listing.constructor.findByIdAndUpdate(
+            listingId,
+            { $inc: { calls: 1 } },
+            { timestamps: false }
+          );
+        } else if (eventType === "whatsapp") {
+          await listing.constructor.findByIdAndUpdate(
+            listingId,
+            { $inc: { whatsapp: 1 } },
+            { timestamps: false }
+          );
+        } else if (eventType === "lead") {
+          await listing.constructor.findByIdAndUpdate(
+            listingId,
+            { $inc: { leads: 1 } },
+            { timestamps: false }
+          );
+        }
       } else if (listingModel === "Job") {
         if (eventType === "impression") {
           await listing.constructor.findByIdAndUpdate(
@@ -315,6 +338,280 @@ export const getListingStats = async (req, res) => {
   } catch (err) {
     if (err.status) return res.status(err.status).json({ status: false, message: err.message });
     console.warn("getListingStats error:", err);
+    return errorData(res, 500, false, "Server Error", null, err.message);
+  }
+};
+
+/**
+ * Admin module-wise paginated listing tracking
+ * GET /api/v1/statistics/admin-tracking?module=business&page=1&limit=20&search=
+ */
+export const getAdminModuleTracking = async (req, res) => {
+  try {
+    const userRoles = Array.isArray(req.user?.roles)
+      ? req.user.roles.map(Number)
+      : req.user?.role
+        ? [Number(req.user.role)]
+        : [];
+    if (!userRoles.some((r) => [1, 2].includes(r))) {
+      return errorData(res, 403, false, "Admin or Editor access required");
+    }
+
+    const modKey = String(req.query.module || "business").toLowerCase();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+    const search = String(req.query.search || "").trim();
+
+    const MODULE_CFG = {
+      business: {
+        modelName: "BusinessListing",
+        titleField: "businessName",
+        select: "businessName slug status views createdBy createdAt",
+      },
+      job: {
+        modelName: "Job",
+        titleField: "title",
+        select: "title slug status views impressions clicks applicationClicks createdBy createdAt",
+      },
+      property: {
+        modelName: "PropertyListing",
+        titleField: "title",
+        select: "title slug status views calls whatsapp leads createdBy createdAt",
+      },
+      marketplace: {
+        modelName: "MarketplaceListing",
+        titleField: "title",
+        select: "title slug status views calls whatsapp leads createdBy createdAt",
+      },
+    };
+
+    const cfg = MODULE_CFG[modKey] || MODULE_CFG.business;
+    const Model = mongoose.model(cfg.modelName);
+
+    const filter = { isDeleted: false, status: "approved" };
+    if (search) {
+      const regex = new RegExp(search, "i");
+      filter.$or = [{ [cfg.titleField]: regex }, { slug: regex }];
+    }
+    const categoryId = String(req.query.categoryId || "").trim();
+    if (categoryId && mongoose.Types.ObjectId.isValid(categoryId)) {
+      filter.category = new mongoose.Types.ObjectId(categoryId);
+    }
+    const cityId = String(req.query.cityId || "").trim();
+    if (cityId && mongoose.Types.ObjectId.isValid(cityId)) {
+      if (modKey === "job") {
+        filter["location.city._id"] = new mongoose.Types.ObjectId(cityId);
+      } else {
+        filter.city = new mongoose.Types.ObjectId(cityId);
+      }
+    }
+
+    const [
+      rows,
+      total,
+      approvedBusinessIds,
+      approvedJobIds,
+      approvedPropertyDocs,
+      approvedMarketplaceDocs,
+    ] = await Promise.all([
+      Model.find(filter)
+        .select(cfg.select)
+        .populate("createdBy", "name email phone country_code")
+        .sort({ views: -1, createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      Model.countDocuments(filter),
+      mongoose.model("BusinessListing").distinct("_id", { isDeleted: false, status: "approved" }),
+      mongoose.model("Job").distinct("_id", { isDeleted: false, status: "approved" }),
+      mongoose.model("PropertyListing").find({ isDeleted: false, status: "approved" }).select("_id views calls whatsapp leads").lean(),
+      mongoose.model("MarketplaceListing").find({ isDeleted: false, status: "approved" }).select("_id views calls whatsapp leads").lean(),
+    ]);
+
+    const approvedPropertyIds = approvedPropertyDocs.map((d) => d._id);
+    const approvedMarketplaceIds = approvedMarketplaceDocs.map((d) => d._id);
+    const businessCount = approvedBusinessIds.length;
+    const jobCount = approvedJobIds.length;
+    const propertyCount = approvedPropertyIds.length;
+    const marketplaceCount = approvedMarketplaceIds.length;
+    const allApprovedIds = [
+      ...approvedBusinessIds,
+      ...approvedJobIds,
+      ...approvedPropertyIds,
+      ...approvedMarketplaceIds,
+    ];
+
+    const modelEventTotals =
+      allApprovedIds.length > 0
+        ? await ListingStats.aggregate([
+            { $match: { listingId: { $in: allApprovedIds } } },
+            { $group: { _id: { model: "$listingModel", type: "$type" }, count: { $sum: 1 } } },
+          ])
+        : [];
+
+    const listingIds = rows.map((r) => r._id);
+    const perListingAgg =
+      listingIds.length > 0
+        ? await ListingStats.aggregate([
+            {
+              $match: {
+                listingId: { $in: listingIds },
+                listingModel: cfg.modelName,
+              },
+            },
+            {
+              $group: {
+                _id: { listingId: "$listingId", type: "$type" },
+                count: { $sum: 1 },
+              },
+            },
+          ])
+        : [];
+
+    const statsByListing = new Map();
+    for (const entry of perListingAgg) {
+      const key = String(entry._id.listingId);
+      if (!statsByListing.has(key)) statsByListing.set(key, {});
+      statsByListing.get(key)[entry._id.type] = entry.count;
+    }
+
+    const items = rows.map((row) => {
+      const s = statsByListing.get(String(row._id)) || {};
+      return {
+        _id: row._id,
+        title: row.businessName || row.title || "Untitled",
+        slug: row.slug,
+        status: row.status,
+        createdAt: row.createdAt,
+        user: row.createdBy || null,
+        stats: {
+          views: Math.max(Number(row.views || 0), Number(s.view || 0)),
+          calls: Math.max(Number(row.calls || 0), Number(s.call || 0)),
+          whatsapp: Math.max(Number(row.whatsapp || 0), Number(s.whatsapp || 0)),
+          websiteVisits: Number(s.website_visit || 0),
+          leads: Math.max(Number(row.leads || 0), Number(s.lead || 0)),
+          reviews: Number(s.review || 0),
+          impressions: Math.max(Number(row.impressions || 0), Number(s.impression || 0)),
+          clicks: Math.max(Number(row.clicks || 0), Number(s.click || 0)),
+          applicationClicks: Math.max(
+            Number(row.applicationClicks || 0),
+            Number(s.application_click || 0)
+          ),
+        },
+      };
+    });
+
+    const summary = {
+      business: { listings: businessCount, view: 0, call: 0, whatsapp: 0, website_visit: 0, lead: 0 },
+      job: { listings: jobCount, view: 0, impression: 0, click: 0, application_click: 0 },
+      property: { listings: propertyCount, view: 0, call: 0, whatsapp: 0, lead: 0 },
+      marketplace: { listings: marketplaceCount, view: 0, call: 0, whatsapp: 0, lead: 0 },
+    };
+
+    const modelToKey = {
+      BusinessListing: "business",
+      Job: "job",
+      PropertyListing: "property",
+      MarketplaceListing: "marketplace",
+    };
+    for (const row of modelEventTotals) {
+      const k = modelToKey[row._id?.model];
+      const t = row._id?.type;
+      if (k && t && summary[k]) {
+        summary[k][t] = row.count;
+      }
+    }
+
+    const sumDocField = (docs, field) =>
+      docs.reduce((acc, d) => acc + Number(d[field] || 0), 0);
+
+    summary.property.view = Math.max(summary.property.view, sumDocField(approvedPropertyDocs, "views"));
+    summary.property.call = Math.max(summary.property.call, sumDocField(approvedPropertyDocs, "calls"));
+    summary.property.whatsapp = Math.max(summary.property.whatsapp, sumDocField(approvedPropertyDocs, "whatsapp"));
+    summary.property.lead = Math.max(summary.property.lead, sumDocField(approvedPropertyDocs, "leads"));
+
+    summary.marketplace.view = Math.max(summary.marketplace.view, sumDocField(approvedMarketplaceDocs, "views"));
+    summary.marketplace.call = Math.max(summary.marketplace.call, sumDocField(approvedMarketplaceDocs, "calls"));
+    summary.marketplace.whatsapp = Math.max(summary.marketplace.whatsapp, sumDocField(approvedMarketplaceDocs, "whatsapp"));
+    summary.marketplace.lead = Math.max(summary.marketplace.lead, sumDocField(approvedMarketplaceDocs, "leads"));
+
+    return successData(res, 200, true, "Admin tracking fetched successfully", {
+      module: modKey,
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+      summary,
+    });
+  } catch (err) {
+    console.warn("getAdminModuleTracking error:", err);
+    return errorData(res, 500, false, "Server Error", null, err.message);
+  }
+};
+
+/**
+ * Admin category + city approved listing counts
+ * GET /api/v1/statistics/category-counts?type=business|job|property|marketplace
+ */
+export const getCategoryListingCounts = async (req, res) => {
+  try {
+    const userRoles = Array.isArray(req.user?.roles)
+      ? req.user.roles.map(Number)
+      : req.user?.role
+        ? [Number(req.user.role)]
+        : [];
+    if (!userRoles.some((r) => [1, 2].includes(r))) {
+      return errorData(res, 403, false, "Admin or Editor access required");
+    }
+
+    const modKey = String(req.query.type || "business").toLowerCase();
+    const MODEL_BY_TYPE = {
+      business: "BusinessListing",
+      job: "Job",
+      property: "PropertyListing",
+      marketplace: "MarketplaceListing",
+    };
+    const modelName = MODEL_BY_TYPE[modKey] || "BusinessListing";
+    const Model = mongoose.model(modelName);
+    const cityField = modKey === "job" ? "$location.city._id" : "$city";
+
+    const agg = await Model.aggregate([
+      { $match: { isDeleted: false, status: "approved" } },
+      {
+        $group: {
+          _id: { category: "$category", city: cityField },
+          count: { $sum: 1 },
+        },
+      },
+    ]);
+
+    const totalByCategory = {};
+    const byCategoryAndCity = {};
+
+    for (const row of agg) {
+      const catId = row._id?.category ? String(row._id.category) : null;
+      const cityId = row._id?.city ? String(row._id.city) : null;
+      if (!catId) continue;
+
+      totalByCategory[catId] = (totalByCategory[catId] || 0) + row.count;
+      if (cityId) {
+        if (!byCategoryAndCity[catId]) byCategoryAndCity[catId] = {};
+        byCategoryAndCity[catId][cityId] =
+          (byCategoryAndCity[catId][cityId] || 0) + row.count;
+      }
+    }
+
+    return successData(res, 200, true, "Category listing counts fetched", {
+      type: modKey,
+      totalByCategory,
+      byCategoryAndCity,
+    });
+  } catch (err) {
+    console.warn("getCategoryListingCounts error:", err);
     return errorData(res, 500, false, "Server Error", null, err.message);
   }
 };

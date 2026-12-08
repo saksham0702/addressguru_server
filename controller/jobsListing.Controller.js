@@ -873,7 +873,7 @@ export const getJobById = async (req, res) => {
     if (
       job.status !== "approved" &&
       !isAdminOrEditor &&
-      !(isOwner && isEditMode)
+      !isOwner
     ) {
       return errorData(res, 404, false, "Job not found", {
         slug: slug,

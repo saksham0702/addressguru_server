@@ -104,7 +104,7 @@ export const applyBusinessPlanGating = (
     listing.canEnquire = true;
   }
 
-  listing.isTrusted = access.isTopPlan;
+  listing.isTrusted = !access.isFreeTier || access.isTopPlan;
   delete listing.plan;
 
   return listing;
