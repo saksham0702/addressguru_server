@@ -362,6 +362,7 @@ export const getAdminModuleTracking = async (req, res) => {
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
     const skip = (page - 1) * limit;
     const search = String(req.query.search || "").trim();
+    const sortBy = String(req.query.sortBy || "views").trim();
 
     const MODULE_CFG = {
       business: {
@@ -407,21 +408,30 @@ export const getAdminModuleTracking = async (req, res) => {
       }
     }
 
+    const isDirectDbSort = sortBy === "views" || sortBy === "recent";
+    const dbSort =
+      sortBy === "recent" ? { createdAt: -1 } : { views: -1, createdAt: -1 };
+
     const [
-      rows,
+      rowsOrAll,
       total,
       approvedBusinessIds,
       approvedJobIds,
       approvedPropertyDocs,
       approvedMarketplaceDocs,
     ] = await Promise.all([
-      Model.find(filter)
-        .select(cfg.select)
-        .populate("createdBy", "name email phone country_code")
-        .sort({ views: -1, createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean(),
+      isDirectDbSort
+        ? Model.find(filter)
+            .select(cfg.select)
+            .populate("createdBy", "name email phone country_code")
+            .sort(dbSort)
+            .skip(skip)
+            .limit(limit)
+            .lean()
+        : Model.find(filter)
+            .select(cfg.select)
+            .populate("createdBy", "name email phone country_code")
+            .lean(),
       Model.countDocuments(filter),
       mongoose.model("BusinessListing").distinct("_id", { isDeleted: false, status: "approved" }),
       mongoose.model("Job").distinct("_id", { isDeleted: false, status: "approved" }),
@@ -450,7 +460,7 @@ export const getAdminModuleTracking = async (req, res) => {
           ])
         : [];
 
-    const listingIds = rows.map((r) => r._id);
+    const listingIds = rowsOrAll.map((r) => r._id);
     const perListingAgg =
       listingIds.length > 0
         ? await ListingStats.aggregate([
@@ -476,7 +486,7 @@ export const getAdminModuleTracking = async (req, res) => {
       statsByListing.get(key)[entry._id.type] = entry.count;
     }
 
-    const items = rows.map((row) => {
+    let items = rowsOrAll.map((row) => {
       const s = statsByListing.get(String(row._id)) || {};
       return {
         _id: row._id,
@@ -501,6 +511,16 @@ export const getAdminModuleTracking = async (req, res) => {
         },
       };
     });
+
+    if (!isDirectDbSort) {
+      const metricKey = sortBy;
+      items.sort((a, b) => {
+        const diff = Number(b.stats?.[metricKey] || 0) - Number(a.stats?.[metricKey] || 0);
+        if (diff !== 0) return diff;
+        return Number(b.stats?.views || 0) - Number(a.stats?.views || 0);
+      });
+      items = items.slice(skip, skip + limit);
+    }
 
     const summary = {
       business: { listings: businessCount, view: 0, call: 0, whatsapp: 0, website_visit: 0, lead: 0 },

@@ -15,6 +15,7 @@ import {
   sendResendOTPMail,
   sendSuccessMail,
 } from "../utils/sendMail.js";
+import { syncUserToEmailOctopus } from "../modules/email-octopus/emailOctopus.service.js";
 const OTP_VALIDITY_MINUTES = 10;
 
 export const login = async (req, res) => {
@@ -370,6 +371,9 @@ export const register = async (req, res) => {
           { new: true },
         )
       : await User.create(userPayload);
+
+    // Non-blocking EmailOctopus sync for pure `user` role accounts
+    syncUserToEmailOctopus(user).catch(() => {});
 
     console.log("OTP ::--->>", otp);
 
