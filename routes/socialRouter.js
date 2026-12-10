@@ -25,6 +25,7 @@ import {
 import { OAuth2Client } from "google-auth-library";
 import appleSignin from "apple-signin-auth";
 import createJwtToken from "../utils/generateToken.js";
+import { syncUserToEmailOctopus } from "../modules/email-octopus/emailOctopus.service.js";
 
 const router = express.Router();
 
@@ -140,6 +141,8 @@ async function findOrCreateUser({
     lastSeen: now,
     lastActive: now,
   });
+
+  syncUserToEmailOctopus(user).catch(() => {});
 
   return user;
 }
@@ -294,6 +297,7 @@ router.post(
           name: decoded.name || undefined,
           createdAt: new Date(),
         });
+        syncUserToEmailOctopus(user).catch(() => {});
       } else {
         user.lastLoginAt = new Date();
         await user.save();

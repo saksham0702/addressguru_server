@@ -66,6 +66,7 @@ import whatsappTemplateRouter from "./modules/whatsapp-template/whatsappTemplate
 import whatsappBulkRouter from "./modules/whatsapp-bulk/whatsappBulk.router.js";
 import websiteAuditRouter from "./modules/website-audit/websiteAudit.router.js";
 import contactUsRouter from "./routes/contactUs.Router.js";
+import emailOctopusRouter from "./modules/email-octopus/emailOctopus.router.js";
 
 var app = express();
 
@@ -253,6 +254,7 @@ app.use("/flash-deals", flashDealRoutes);
 app.use("/admin-notifications", adminNotificationRouter);
 app.use("/website-audit", websiteAuditRouter);
 app.use("/contact-us", contactUsRouter);
+app.use("/email-octopus", emailOctopusRouter);
 // app.use("/gbp-tracker", gbpTrackerRoutes);
 
 // Silence disabled socket.io client polling/connection requests

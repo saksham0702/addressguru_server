@@ -16,6 +16,7 @@ import bcrypt from "bcrypt";
 import User from "../model/userSchema.js";
 import { ROLE_NAMES, ROLES, VALID_ROLES } from "../services/constant.js";
 import { errorData, successData } from "../services/helper.js";
+import { syncUserToEmailOctopus } from "../modules/email-octopus/emailOctopus.service.js";
 
 const SALT_ROUNDS = 10;
 
@@ -126,6 +127,8 @@ export const adminCreateUser = async (req, res) => {
       lastActive: new Date(),
       createdBy: adminId,
     });
+
+    syncUserToEmailOctopus(newUser).catch(() => {});
 
     return successData(
       res,
