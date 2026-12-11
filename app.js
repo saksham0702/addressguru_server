@@ -67,6 +67,7 @@ import whatsappBulkRouter from "./modules/whatsapp-bulk/whatsappBulk.router.js";
 import websiteAuditRouter from "./modules/website-audit/websiteAudit.router.js";
 import contactUsRouter from "./routes/contactUs.Router.js";
 import emailOctopusRouter from "./modules/email-octopus/emailOctopus.router.js";
+import { startEmailOctopusAutoSyncCron } from "./modules/email-octopus/emailOctopus.service.js";
 
 var app = express();
 
@@ -76,6 +77,7 @@ var app = express();
 // session restore never races against the DB connection.
 connectDB().then(() => {
   restoreSessionOnBoot();
+  startEmailOctopusAutoSyncCron();
   // seedDefaultTemplates();
 
   // ── Sweep stale "online" users every 5 minutes ──────────────────────────

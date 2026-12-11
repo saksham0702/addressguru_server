@@ -54,6 +54,16 @@ const blogSchema = new mongoose.Schema(
     },
 
     relatedPosts: [{ type: mongoose.Schema.Types.ObjectId, ref: "Blog" }],
+
+    faqs: {
+      type: [
+        {
+          question: { type: String, trim: true, required: true },
+          answer: { type: String, trim: true, required: true },
+        },
+      ],
+      default: [],
+    },
   },
   { timestamps: true },
 );

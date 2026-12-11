@@ -206,6 +206,12 @@ const userSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+
+    // Timestamp when pure-user account was synced to EmailOctopus
+    emailOctopusSyncedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,

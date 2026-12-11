@@ -33,6 +33,17 @@ export const safeParse = (value) => {
   return [];
 };
 
+const parseFaqs = (rawFaqs) => {
+  const arr = safeParse(rawFaqs);
+  if (!Array.isArray(arr)) return [];
+  return arr
+    .map((item) => ({
+      question: String(item?.question || "").trim(),
+      answer: String(item?.answer || "").trim(),
+    }))
+    .filter((item) => item.question.length > 0 && item.answer.length > 0);
+};
+
 // Helper: extract embedded Base64 images from content, write to disk, and replace with server path
 export const saveBase64ImagesToDisk = (htmlContent) => {
   if (!htmlContent || typeof htmlContent !== "string") return htmlContent;
@@ -351,6 +362,7 @@ export const createBlog = async (req, res) => {
       seoKeywords,
       seoOgImage,
       slug: customSlug,
+      faqs,
     } = req.body;
 
     const userId = req.user?.id || req.user?._id;
@@ -382,6 +394,7 @@ export const createBlog = async (req, res) => {
       category_id,
       tags: safeParse(tags),
       relatedPosts: safeParse(relatedPosts),
+      faqs: parseFaqs(faqs),
       status: status || "draft",
       publishedAt: status === "published" ? new Date() : null,
       readingTime: calculateReadingTime(content),
@@ -433,6 +446,7 @@ export const updateBlog = async (req, res) => {
       seoKeywords,
       seoOgImage,
       slug: customSlug,
+      faqs,
     } = req.body;
 
     // New cover image → delete old
@@ -476,6 +490,7 @@ export const updateBlog = async (req, res) => {
     }
     if (featured !== undefined) blog.featured = featured === "true";
     if (relatedPosts !== undefined) blog.relatedPosts = safeParse(relatedPosts);
+    if (faqs !== undefined) blog.faqs = parseFaqs(faqs);
 
     blog.seo = {
       title: seoTitle ?? blog.seo?.title,
