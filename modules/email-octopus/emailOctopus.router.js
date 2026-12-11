@@ -4,6 +4,7 @@ import { ROLES } from "../../services/constant.js";
 import { successData, errorData } from "../../services/helper.js";
 import {
   countEligibleUsers,
+  countUnsyncedUsers,
   fetchEmailOctopusLists,
   getOrCreateEmailOctopusConfig,
   maskApiKey,
@@ -29,9 +30,10 @@ router.use(authenticate, requireAdmin);
 // GET /email-octopus/config
 router.get("/config", async (req, res) => {
   try {
-    const [config, eligibleUsersCount] = await Promise.all([
+    const [config, eligibleUsersCount, unsyncedUsersCount] = await Promise.all([
       getOrCreateEmailOctopusConfig(),
       countEligibleUsers(),
+      countUnsyncedUsers(),
     ]);
 
     return successData(res, 200, true, "EmailOctopus config fetched", {
@@ -45,6 +47,7 @@ router.get("/config", async (req, res) => {
       lastSyncAt: config.lastSyncAt,
       lastSyncSummary: config.lastSyncSummary,
       eligibleUsersCount,
+      unsyncedUsersCount,
     });
   } catch (err) {
     console.warn("GET /email-octopus/config error:", err);
@@ -120,11 +123,16 @@ router.post("/lists", async (req, res) => {
   }
 });
 
-// POST /email-octopus/sync-users — backfill all existing pure-user accounts
+// POST /email-octopus/sync-users — backfill unsynced (or all) pure-user accounts
 router.post("/sync-users", async (req, res) => {
   try {
-    const result = await syncAllExistingUsersToEmailOctopus();
-    return successData(res, 200, true, result.summary.message, result);
+    const forceAll = Boolean(req.body?.forceAll);
+    const result = await syncAllExistingUsersToEmailOctopus({ forceAll });
+    const unsyncedUsersCount = await countUnsyncedUsers();
+    return successData(res, 200, true, result.summary.message, {
+      ...result,
+      unsyncedUsersCount,
+    });
   } catch (err) {
     console.warn("POST /email-octopus/sync-users error:", err);
     return errorData(res, 400, false, err.message || "Failed to sync users");
