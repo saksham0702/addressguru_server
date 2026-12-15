@@ -30,6 +30,9 @@ export const getAllPlans = async (req, res) => {
     }
 
     const plans = await Plan.find(filter)
+      .select(
+        "name planType slug tagline displayOrder durationInDays planCode currency price actualPrice discountPercentage billingCycle tableFeatures theme ctaLabel isHighlighted isActive",
+      )
       .sort({ displayOrder: 1, createdAt: 1 })
       .lean();
 
@@ -444,30 +447,17 @@ export const seedDefaultPlans = async (req, res) => {
         theme: "default",
         ctaLabel: "Get Started",
         isHighlighted: false,
-        features: [
-          "Basic Listing",
-          "100 Words Description",
-          "No Website Link",
-          "No Images Gallery",
-          "Standard Ranking",
+        tableFeatures: [
+          { key: "websiteLinkDisplay", label: "Website Link Display", value: false },
+          { key: "socialMediaLinks", label: "Social Media Links", value: false },
+          { key: "businessListing", label: "Business Listing", value: "1" },
+          { key: "verifiedBadge", label: "Verified Badge", value: false },
+          { key: "ranking", label: "Ranking", value: "Standard" },
+          { key: "similarBusinessRecommendation", label: "Similar Business Recommendation", value: false },
+          { key: "homepageBannerAds", label: "Homepage Banner Ads", value: false },
+          { key: "listingApproval", label: "Listing Approval", value: "Standard" },
+          { key: "leadNotifications", label: "Lead Notifications", value: false },
         ],
-        limits: { descriptionWords: 100, businessImages: 0 },
-        flags: {
-          websiteLinkAllowed: false,
-          imagesGalleryAllowed: false,
-          seoOptimised: false,
-          socialMediaLinks: false,
-          leadEnquiryForm: false,
-          performanceInsights: false,
-          verifiedBadge: false,
-          highlightBadge: false,
-          featuredInMainCities: false,
-          topOfSearchResults: false,
-          monthlyOptimisation: false,
-          dedicatedSupport: false,
-          priorityListing: false,
-          videoLinkAllowed: false,
-        },
       },
       {
         name: "Starter Plan",

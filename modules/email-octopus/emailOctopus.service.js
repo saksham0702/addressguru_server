@@ -90,8 +90,16 @@ export async function countUnsyncedUsers() {
  * falling back to legacy v1.6 (?api_key=...) only when appropriate,
  * and preserving the v2 error message if both fail.
  */
+function sanitizeApiKey(raw = "") {
+  return String(raw || "")
+    .trim()
+    .replace(/^Bearer\s+/i, "")
+    .replace(/^["']|["']$/g, "")
+    .trim();
+}
+
 export async function fetchEmailOctopusLists(apiKey) {
-  const key = String(apiKey || "").trim();
+  const key = sanitizeApiKey(apiKey);
   if (!key) {
     throw new Error("EmailOctopus API key is required");
   }
@@ -146,7 +154,7 @@ export async function subscribeContactToEmailOctopus({
   email,
   name = "",
 }) {
-  const cleanKey = String(apiKey || "").trim();
+  const cleanKey = sanitizeApiKey(apiKey);
   const cleanListId = String(listId || "").trim();
   const cleanEmail = String(email || "").trim().toLowerCase();
 

@@ -99,22 +99,13 @@ const planSchema = new mongoose.Schema(
     },
 
     /* =========================
-       NEW — COMPARISON TABLE
+       COMPARISON TABLE
        One row per feature, shared key across all plans of a planType
        so the frontend can build a single table (rows = features,
        columns = plans). This is what drives the tick/cross table design.
     ========================== */
     tableFeatures: {
       type: [tableFeatureSchema],
-      default: [],
-    },
-
-    /* =========================
-       LEGACY — kept for backward compatibility so older plans
-       without tableFeatures can display their feature list.
-    ========================== */
-    features: {
-      type: [String],
       default: [],
     },
 
