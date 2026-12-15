@@ -1338,9 +1338,9 @@ export const getListingsByCategoryAndCity = async (req, res) => {
       ];
     }
 
-    // AG Verified filter
+    // AG Verified filter (approved listings are AG Verified)
     if (ag_verified === "true") {
-      filter.ag_verified = true;
+      filter.status = "approved";
     }
 
     // Facilities filter
@@ -2583,6 +2583,8 @@ export const getAdminCompletedListings = async (req, res) => {
       followUpFilter, // "overdue" | "today" | "tomorrow" | "this_week" | "no_followup"
       onlineUsers,
       role, // creator role: 1 (Admin), 2 (Editor), 3 (Agent), 4 (BDE), 5 (User)
+      planFilter, // "all" | "paid" | "free" | "admin_assigned" | "expired"
+      includeAnalytics,
     } = req.query;
 
     const filter = {};
@@ -2604,6 +2606,41 @@ export const getAdminCompletedListings = async (req, res) => {
     if (provider) filter.provider = provider;
     if (city_id) filter.city = city_id;
     if (category_id) filter.category = category_id;
+
+    // ── plan filter ──────────────────────────────────────────────────────────
+    const needPaidPlanIds =
+      (planFilter && planFilter !== "all") || includeAnalytics === "true";
+    const paidPlanIds = needPaidPlanIds
+      ? await Plan.distinct("_id", { price: { $gt: 0 } })
+      : [];
+
+    if (planFilter && planFilter !== "all") {
+      filter.$and = filter.$and || [];
+      if (planFilter === "paid") {
+        filter.$and.push({
+          $or: [
+            { planStatus: "active" },
+            { paymentStatus: "paid" },
+            {
+              plan: { $in: paidPlanIds },
+              planStatus: {
+                $nin: ["admin_assigned", "expired", "free", "role_free"],
+              },
+            },
+          ],
+        });
+      } else if (planFilter === "admin_assigned") {
+        filter.$and.push({ planStatus: "admin_assigned" });
+      } else if (planFilter === "expired") {
+        filter.$and.push({ planStatus: "expired" });
+      } else if (planFilter === "free") {
+        filter.$and.push({
+          planStatus: { $nin: ["active", "admin_assigned", "expired"] },
+          paymentStatus: { $ne: "paid" },
+          $or: [{ plan: { $nin: paidPlanIds } }, { plan: null }],
+        });
+      }
+    }
 
     // ── lead status filter ────────────────────────────────────────────────────
     if (leadStatus && leadStatus !== "all") {
@@ -2726,6 +2763,184 @@ export const getAdminCompletedListings = async (req, res) => {
     const baseFilter = { ...filter };
     delete baseFilter.status;
 
+    // ── optional full-DB analytics aggregation ───────────────────────────────
+    let analyticsPromise = Promise.resolve(null);
+    if (includeAnalytics === "true") {
+      const fourteenDaysAgo = new Date();
+      fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+      fourteenDaysAgo.setHours(0, 0, 0, 0);
+
+      const isPaidExpr = {
+        $or: [
+          { $eq: ["$planStatus", "active"] },
+          { $eq: ["$paymentStatus", "paid"] },
+          {
+            $and: [
+              { $in: ["$plan", paidPlanIds] },
+              {
+                $not: {
+                  $in: [
+                    "$planStatus",
+                    ["admin_assigned", "expired", "free", "role_free"],
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+
+      analyticsPromise = BusinessListing.aggregate([
+        {
+          $match: {
+            isDeleted: false,
+            $or: [{ isPublished: true }, { stepCompleted: { $gte: 4 } }],
+          },
+        },
+        {
+          $facet: {
+            planCounts: [
+              {
+                $project: {
+                  planCat: {
+                    $cond: [
+                      isPaidExpr,
+                      "paid",
+                      {
+                        $cond: [
+                          { $eq: ["$planStatus", "admin_assigned"] },
+                          "adminAssigned",
+                          {
+                            $cond: [
+                              { $eq: ["$planStatus", "expired"] },
+                              "expired",
+                              "free",
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+              { $group: { _id: "$planCat", count: { $sum: 1 } } },
+            ],
+            roleCounts: [
+              {
+                $lookup: {
+                  from: "users",
+                  localField: "createdBy",
+                  foreignField: "_id",
+                  as: "creator",
+                },
+              },
+              {
+                $project: {
+                  roles: {
+                    $ifNull: [{ $arrayElemAt: ["$creator.roles", 0] }, []],
+                  },
+                },
+              },
+              {
+                $project: {
+                  roleLabel: {
+                    $cond: [
+                      { $in: [1, "$roles"] },
+                      "Admin",
+                      {
+                        $cond: [
+                          { $in: [2, "$roles"] },
+                          "Editor",
+                          {
+                            $cond: [{ $in: [3, "$roles"] }, "Agent", "User"],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+              { $group: { _id: "$roleLabel", count: { $sum: 1 } } },
+            ],
+            leadCounts: [
+              {
+                $group: {
+                  _id: { $toLower: { $ifNull: ["$leadStatus", "new"] } },
+                  count: { $sum: 1 },
+                },
+              },
+            ],
+            trend14Days: [
+              { $match: { createdAt: { $gte: fourteenDaysAgo } } },
+              {
+                $project: {
+                  day: {
+                    $dateToString: { format: "%Y-%m-%d", date: "$createdAt" },
+                  },
+                  isPaid: { $cond: [isPaidExpr, 1, 0] },
+                },
+              },
+              {
+                $group: {
+                  _id: "$day",
+                  total: { $sum: 1 },
+                  paid: { $sum: "$isPaid" },
+                },
+              },
+              { $sort: { _id: 1 } },
+            ],
+            paidPlanBreakdown: [
+              {
+                $match: {
+                  $or: [
+                    { planStatus: "active" },
+                    { paymentStatus: "paid" },
+                    { planStatus: "admin_assigned" },
+                    { plan: { $in: paidPlanIds } },
+                  ],
+                },
+              },
+              {
+                $lookup: {
+                  from: "plans",
+                  localField: "plan",
+                  foreignField: "_id",
+                  as: "planDoc",
+                },
+              },
+              {
+                $project: {
+                  planName: {
+                    $ifNull: [
+                      { $arrayElemAt: ["$planDoc.name", 0] },
+                      "Unknown Plan",
+                    ],
+                  },
+                  planPrice: {
+                    $ifNull: [{ $arrayElemAt: ["$planDoc.price", 0] }, 0],
+                  },
+                  isPaid: { $cond: [isPaidExpr, 1, 0] },
+                  isAdminAssigned: {
+                    $cond: [{ $eq: ["$planStatus", "admin_assigned"] }, 1, 0],
+                  },
+                },
+              },
+              {
+                $group: {
+                  _id: "$planName",
+                  price: { $first: "$planPrice" },
+                  total: { $sum: 1 },
+                  paid: { $sum: "$isPaid" },
+                  adminAssigned: { $sum: "$isAdminAssigned" },
+                },
+              },
+              { $sort: { total: -1 } },
+            ],
+          },
+        },
+      ]);
+    }
+
     const [
       listings,
       total,
@@ -2733,12 +2948,13 @@ export const getAdminCompletedListings = async (req, res) => {
       totalApproved,
       totalRejected,
       totalAll,
+      analyticsAgg,
     ] = await Promise.all([
       BusinessListing.find(filter)
         .populate("category", "name")
         .populate("subCategory", "name")
         .populate("city", "name")
-        .populate("plan", "name")
+        .populate("plan", "name price")
         .populate(
           "createdBy",
           "name email isOnline lastLoginAt lastLogoutAt lastSeen phoneNumber mobileNumber countryCode roles",
@@ -2752,7 +2968,65 @@ export const getAdminCompletedListings = async (req, res) => {
       BusinessListing.countDocuments({ ...baseFilter, status: "approved" }),
       BusinessListing.countDocuments({ ...baseFilter, status: "rejected" }),
       BusinessListing.countDocuments({ isDeleted: false }), // grand total for header badge
+      analyticsPromise,
     ]);
+
+    let analytics = null;
+    if (Array.isArray(analyticsAgg) && analyticsAgg[0]) {
+      const raw = analyticsAgg[0];
+      const planBreakdown = { paid: 0, adminAssigned: 0, expired: 0, free: 0 };
+      (raw.planCounts || []).forEach((r) => {
+        if (r._id && planBreakdown[r._id] !== undefined) {
+          planBreakdown[r._id] = r.count;
+        }
+      });
+
+      const roleBreakdown = { User: 0, Agent: 0, Editor: 0, Admin: 0 };
+      (raw.roleCounts || []).forEach((r) => {
+        if (r._id && roleBreakdown[r._id] !== undefined) {
+          roleBreakdown[r._id] = r.count;
+        }
+      });
+
+      const leadBreakdown = { hot: 0, warm: 0, cold: 0, new: 0 };
+      (raw.leadCounts || []).forEach((r) => {
+        if (r._id && leadBreakdown[r._id] !== undefined) {
+          leadBreakdown[r._id] = r.count;
+        }
+      });
+
+      const trendMap = new Map();
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        const key = d.toISOString().slice(0, 10);
+        const label = d.toLocaleDateString("en-GB", {
+          day: "2-digit",
+          month: "short",
+        });
+        trendMap.set(key, { date: label, total: 0, paid: 0 });
+      }
+      (raw.trend14Days || []).forEach((r) => {
+        if (trendMap.has(r._id)) {
+          const entry = trendMap.get(r._id);
+          entry.total = r.total;
+          entry.paid = r.paid;
+        }
+      });
+
+      analytics = {
+        totalAnalyzed:
+          planBreakdown.paid +
+          planBreakdown.adminAssigned +
+          planBreakdown.expired +
+          planBreakdown.free,
+        planBreakdown,
+        roleBreakdown,
+        leadBreakdown,
+        trend14Days: Array.from(trendMap.values()),
+        paidPlanBreakdown: raw.paidPlanBreakdown || [],
+      };
+    }
 
     return successData(res, 200, true, "Admin listings fetched", {
       listings,
@@ -2768,6 +3042,7 @@ export const getAdminCompletedListings = async (req, res) => {
         rejected: totalRejected,
       },
       totalAll,
+      ...(analytics ? { analytics } : {}),
     });
   } catch (error) {
     console.warn("Admin listing error:", error);
