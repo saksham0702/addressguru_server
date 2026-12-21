@@ -70,13 +70,18 @@ router.get("/", (req, res) => {
 router.get("/get-listing-by-user/", authenticate, getListingByUser);
 router.get(
   "/get-listing-by-category-and-city/:category_slug/:city_slug",
+  optionalAuth,
   getListingsByCategoryAndCity,
 );
-router.get("/get-all-listings", getAllListingsWithPaginationAndFilters);
+router.get(
+  "/get-all-listings",
+  optionalAuth,
+  getAllListingsWithPaginationAndFilters,
+);
 router.get("/get-listing-by-slug/:slug", optionalAuth, getListingBySlug);
 router.get("/get-listing-by-id/:slug", optionalAuth, getListingBySlug);
 router.get("/get-listing/:slug", optionalAuth, getListingBySlug);
-router.get("/get-recent-listings", getRecentListings);
+router.get("/get-recent-listings", optionalAuth, getRecentListings);
 router.delete("/delete-listing/:slug", authenticate, deleteListing);
 
 router.put(
@@ -85,7 +90,7 @@ router.put(
   upsertAdditionalFields,
 );
 
-router.get("/get-approved-listings", getApprovedListings);
+router.get("/get-approved-listings", optionalAuth, getApprovedListings);
 
 // in your listing routes file
 router.put("/:id/status", authenticate, updateListingStatus);

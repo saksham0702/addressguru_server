@@ -33,7 +33,14 @@ const flashDealClaimSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-// One claim per user per deal — this IS the "never visible again" guarantee.
-flashDealClaimSchema.index({ user: 1, deal: 1 }, { unique: true });
+// One claim per user + deal + listing (listing is null for countdown deals,
+// or specific listing ObjectId for scheduled per-listing campaign deals).
+flashDealClaimSchema.index({ user: 1, deal: 1, listing: 1 }, { unique: true });
 
-export default mongoose.model("FlashDealClaim", flashDealClaimSchema);
+const FlashDealClaim = mongoose.model("FlashDealClaim", flashDealClaimSchema);
+
+// Drop legacy { user: 1, deal: 1 } unique index if it still exists so scheduled
+// deals can be claimed separately for multiple listings owned by the same user.
+FlashDealClaim.collection.dropIndex("user_1_deal_1").catch(() => {});
+
+export default FlashDealClaim;

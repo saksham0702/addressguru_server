@@ -85,9 +85,11 @@ const settleClaim = async (claim) => {
 | starts the timer for a given user+deal pair.
 */
 export const checkFlashDealForUser = async ({ userId, planType }) => {
-  const deal = await FlashDeal.findOne({ isActive: true, planType }).populate(
-    "basePlan",
-  );
+  const deal = await FlashDeal.findOne({
+    isActive: true,
+    planType,
+    dealMode: { $ne: "scheduled" },
+  }).populate("basePlan");
 
   if (!deal) return null;
 
@@ -263,9 +265,11 @@ export const getActiveFlashDealsForUser = async ({
     return [];
   }
 
-  const deals = await FlashDeal.find({ isActive: true, planType }).populate(
-    "basePlan",
-  );
+  const deals = await FlashDeal.find({
+    isActive: true,
+    planType,
+    dealMode: { $ne: "scheduled" },
+  }).populate("basePlan");
 
   if (!deals.length) return [];
 
@@ -334,9 +338,11 @@ export const getActiveFlashDealsForUser = async ({
 | user explicitly picks a plan and triggers getActiveFlashDealsForUser.
 */
 export const peekActiveFlashDealsForUser = async ({ userId, planType }) => {
-  const deals = await FlashDeal.find({ isActive: true, planType }).populate(
-    "basePlan",
-  );
+  const deals = await FlashDeal.find({
+    isActive: true,
+    planType,
+    dealMode: { $ne: "scheduled" },
+  }).populate("basePlan");
 
   if (!deals.length) return [];
 
@@ -351,4 +357,168 @@ export const peekActiveFlashDealsForUser = async ({ userId, planType }) => {
   }
 
   return results;
+};
+
+/*
+|--------------------------------------------------------------------------
+| SCHEDULED CAMPAIGN DEALS (Start Date -> End Date, per-listing)
+|--------------------------------------------------------------------------
+*/
+export const getScheduledFlashDealsForUser = async ({
+  userId,
+  planType = "business",
+}) => {
+  const now = new Date();
+  const deals = await FlashDeal.find({
+    isActive: true,
+    dealMode: "scheduled",
+    planType,
+    startDate: { $lte: now },
+    endDate: { $gt: now },
+  })
+    .populate("basePlan")
+    .sort({ createdAt: -1 });
+
+  if (!deals.length) return [];
+
+  const results = [];
+  for (const deal of deals) {
+    if (!deal.basePlan) continue;
+    // One-time per user: if already purchased for any listing, do not show again
+    const alreadyPurchased = await FlashDealClaim.exists({
+      user: userId,
+      deal: deal._id,
+      status: "purchased",
+    });
+    if (alreadyPurchased) continue;
+
+    if (deal.eligibility === "first_listing_only") {
+      const Model = MODEL_BY_PLAN_TYPE[planType];
+      const alreadyHasListing = Model
+        ? await Model.exists({ createdBy: userId })
+        : false;
+      if (alreadyHasListing) continue;
+    }
+
+    results.push({
+      dealId: deal._id,
+      name: deal.name,
+      badgeText: deal.badgeText || deal.name,
+      description: deal.description,
+      currency: deal.currency,
+      dealPrice: deal.dealPrice,
+      originalPrice: deal.basePlan.price,
+      discountPercentage:
+        deal.basePlan.price > 0
+          ? Math.round(
+              ((deal.basePlan.price - deal.dealPrice) / deal.basePlan.price) *
+                100,
+            )
+          : 0,
+      planId: deal.basePlan._id,
+      planName: deal.basePlan.name,
+      theme: deal.basePlan.theme,
+      flags: deal.basePlan.flags || {},
+      billingCycle: deal.basePlan.billingCycle,
+      durationInDays: deal.basePlan.durationInDays,
+      planFeatures: buildFeatureList(deal.basePlan),
+      ctaLabel: "Grab This Deal Now",
+      dealMode: "scheduled",
+      startDate: deal.startDate,
+      endDate: deal.endDate,
+      expiresAt: deal.endDate,
+    });
+  }
+
+  return results;
+};
+
+export const claimScheduledDealForListing = async ({
+  userId,
+  dealId,
+  listingId,
+}) => {
+  if (!dealId || !listingId) {
+    throw new Error("dealId and listingId are required");
+  }
+
+  const now = new Date();
+  const deal = await FlashDeal.findById(dealId).populate("basePlan");
+  if (!deal || !deal.isActive || deal.dealMode !== "scheduled") {
+    throw new Error("This deal is no longer available");
+  }
+  if (!deal.basePlan) {
+    throw new Error("Deal plan configuration is missing");
+  }
+  if (deal.startDate && now < new Date(deal.startDate)) {
+    throw new Error("This deal has not started yet");
+  }
+  if (!deal.endDate || now >= new Date(deal.endDate)) {
+    throw new Error("This deal has expired");
+  }
+
+  const planType = deal.planType || "business";
+  if (await isListingPaid(listingId, planType)) {
+    throw new Error("This listing already has an active paid plan.");
+  }
+
+  // One-time per user: block if user already purchased this deal on any listing
+  const alreadyPurchased = await FlashDealClaim.exists({
+    user: userId,
+    deal: deal._id,
+    status: "purchased",
+  });
+  if (alreadyPurchased) {
+    throw new Error("You have already used this deal on one of your listings");
+  }
+
+  // Reuse any active claim for this user+deal so user can switch which
+  // listing they want to apply the deal to before paying.
+  let claim = await FlashDealClaim.findOne({
+    user: userId,
+    deal: deal._id,
+    status: "active",
+  });
+
+  if (claim) {
+    claim.listing = listingId;
+    claim.expiresAt = deal.endDate;
+    await claim.save();
+  } else {
+    try {
+      claim = await FlashDealClaim.create({
+        user: userId,
+        deal: deal._id,
+        listing: listingId,
+        planType,
+        startedAt: deal.startDate || now,
+        expiresAt: deal.endDate,
+        status: "active",
+      });
+    } catch (err) {
+      if (err.code === 11000) {
+        claim = await FlashDealClaim.findOne({
+          user: userId,
+          deal: deal._id,
+        });
+        if (!claim) throw err;
+        if (claim.status === "purchased") {
+          throw new Error("You have already used this deal on one of your listings");
+        }
+        claim.listing = listingId;
+        claim.expiresAt = deal.endDate;
+        claim.status = "active";
+        await claim.save();
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return {
+    ...serializeClaim(claim, deal),
+    dealMode: "scheduled",
+    startDate: deal.startDate,
+    endDate: deal.endDate,
+  };
 };

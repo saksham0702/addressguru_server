@@ -5,6 +5,8 @@ import {
   attachListing,
   myActiveFlashDeals,
   purchaseFlashDeal,
+  getScheduledDeals,
+  claimScheduledListingDeal,
 } from "./flashDealController.js";
 import {
   createFlashDeal,
@@ -21,6 +23,8 @@ router.get("/peek", authenticate, peekFlashDeals); // read-only, no timer start
 router.get("/check", authenticate, checkFlashDeal); // creates claim + starts timer
 router.post("/attach-listing", authenticate, attachListing);
 router.get("/my-active", authenticate, myActiveFlashDeals);
+router.get("/scheduled", authenticate, getScheduledDeals);
+router.post("/claim-listing", authenticate, claimScheduledListingDeal);
 router.post("/purchase", authenticate, purchaseFlashDeal);
 
 // ── ADMIN ROUTES ──

@@ -4,6 +4,8 @@ import {
   peekActiveFlashDealsForUser,
   attachListingToClaim,
   getMyActiveFlashDeals,
+  getScheduledFlashDealsForUser,
+  claimScheduledDealForListing,
 } from "../../modules/flash-deal/FlashDealService.js";
 import { createFlashDealOrderService } from "../../modules/payment/payment.service.js";
 
@@ -61,6 +63,35 @@ export const myActiveFlashDeals = async (req, res) => {
   } catch (error) {
     console.warn("myActiveFlashDeals error:", error);
     return errorData(res, 500, false, "Internal server error");
+  }
+};
+
+export const getScheduledDeals = async (req, res) => {
+  try {
+    const { planType = "business" } = req.query;
+    const deals = await getScheduledFlashDealsForUser({
+      userId: req.user.id,
+      planType,
+    });
+    return successData(res, 200, true, "OK", { deals });
+  } catch (error) {
+    console.warn("getScheduledDeals error:", error);
+    return errorData(res, 500, false, "Internal server error");
+  }
+};
+
+export const claimScheduledListingDeal = async (req, res) => {
+  try {
+    const { dealId, listingId } = req.body;
+    const deal = await claimScheduledDealForListing({
+      userId: req.user.id,
+      dealId,
+      listingId,
+    });
+    return successData(res, 200, true, "OK", { deal });
+  } catch (error) {
+    console.warn("claimScheduledListingDeal error:", error);
+    return errorData(res, 400, false, error.message || "Unable to open deal");
   }
 };
 
