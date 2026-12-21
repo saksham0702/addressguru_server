@@ -42,10 +42,27 @@ const flashDealSchema = new mongoose.Schema(
 
     durationMinutes: {
       type: Number,
-      required: true,
       default: 5,
       min: 1,
       max: 1440,
+    },
+
+    // "countdown" = existing short per-user timer (durationMinutes)
+    // "scheduled" = campaign deal active between startDate and endDate (shown beside listings)
+    dealMode: {
+      type: String,
+      enum: ["countdown", "scheduled"],
+      default: "countdown",
+    },
+
+    startDate: {
+      type: Date,
+      default: null,
+    },
+
+    endDate: {
+      type: Date,
+      default: null,
     },
 
     // "first_listing_only" = only shown to users who have never created

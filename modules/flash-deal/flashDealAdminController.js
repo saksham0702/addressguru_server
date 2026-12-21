@@ -11,6 +11,9 @@ export const createFlashDeal = async (req, res) => {
       planType,
       dealPrice,
       durationMinutes,
+      dealMode,
+      startDate,
+      endDate,
       eligibility,
       isActive,
       currency,
@@ -21,15 +24,35 @@ export const createFlashDeal = async (req, res) => {
     if (dealPrice === undefined || dealPrice === null)
       return errorData(res, 400, false, "dealPrice is required");
 
+    const mode = dealMode === "scheduled" ? "scheduled" : "countdown";
+    let parsedStart = null;
+    let parsedEnd = null;
+    if (mode === "scheduled") {
+      if (!startDate || !endDate) {
+        return errorData(res, 400, false, "Start date and end date are required for scheduled deals");
+      }
+      parsedStart = new Date(startDate);
+      parsedEnd = new Date(endDate);
+      if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
+        return errorData(res, 400, false, "Invalid start or end date");
+      }
+      if (parsedEnd <= parsedStart) {
+        return errorData(res, 400, false, "End date must be after start date");
+      }
+    }
+
     const deal = await FlashDeal.create({
       name,
-      badgeText: badgeText || "NOW OR NEVER",
+      badgeText: badgeText || (mode === "scheduled" ? name : "NOW OR NEVER"),
       description: description || "",
       basePlan,
       planType: planType || "business",
       dealPrice,
       durationMinutes: durationMinutes || 5,
-      eligibility: eligibility || "first_listing_only",
+      dealMode: mode,
+      startDate: parsedStart,
+      endDate: parsedEnd,
+      eligibility: eligibility || (mode === "scheduled" ? "all_users" : "first_listing_only"),
       isActive: isActive ?? true,
       currency: currency || "AED",
     });
@@ -70,6 +93,9 @@ export const updateFlashDeal = async (req, res) => {
       "planType",
       "dealPrice",
       "durationMinutes",
+      "dealMode",
+      "startDate",
+      "endDate",
       "eligibility",
       "isActive",
       "currency",
@@ -81,9 +107,17 @@ export const updateFlashDeal = async (req, res) => {
           update[key] = String(req.body[key]).trim();
         } else if (key === "dealPrice" || key === "durationMinutes") {
           update[key] = Number(req.body[key]);
+        } else if (key === "startDate" || key === "endDate") {
+          update[key] = req.body[key] ? new Date(req.body[key]) : null;
         } else {
           update[key] = req.body[key];
         }
+      }
+    }
+
+    if (update.dealMode === "scheduled" && update.startDate && update.endDate) {
+      if (update.endDate <= update.startDate) {
+        return errorData(res, 400, false, "End date must be after start date");
       }
     }
 

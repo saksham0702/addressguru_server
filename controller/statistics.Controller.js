@@ -363,6 +363,30 @@ export const getAdminModuleTracking = async (req, res) => {
     const skip = (page - 1) * limit;
     const search = String(req.query.search || "").trim();
     const sortBy = String(req.query.sortBy || "views").trim();
+    const activity = String(req.query.activity || "").trim().toLowerCase();
+    const minViews =
+      req.query.minViews !== undefined && req.query.minViews !== ""
+        ? Math.max(0, Number(req.query.minViews) || 0)
+        : null;
+    const dateFromRaw = String(req.query.dateFrom || "").trim();
+    const dateToRaw = String(req.query.dateTo || "").trim();
+
+    const dateMatch = {};
+    if (dateFromRaw) {
+      const fromDate = new Date(dateFromRaw);
+      if (!Number.isNaN(fromDate.getTime())) {
+        fromDate.setHours(0, 0, 0, 0);
+        dateMatch.$gte = fromDate;
+      }
+    }
+    if (dateToRaw) {
+      const toDate = new Date(dateToRaw);
+      if (!Number.isNaN(toDate.getTime())) {
+        toDate.setHours(23, 59, 59, 999);
+        dateMatch.$lte = toDate;
+      }
+    }
+    const hasDateFilter = Object.keys(dateMatch).length > 0;
 
     const MODULE_CFG = {
       business: {
@@ -408,13 +432,14 @@ export const getAdminModuleTracking = async (req, res) => {
       }
     }
 
-    const isDirectDbSort = sortBy === "views" || sortBy === "recent";
+    const hasPostFilter = Boolean(activity) || (minViews !== null && minViews > 0) || hasDateFilter;
+    const isDirectDbSort = !hasPostFilter && (sortBy === "views" || sortBy === "recent");
     const dbSort =
       sortBy === "recent" ? { createdAt: -1 } : { views: -1, createdAt: -1 };
 
     const [
       rowsOrAll,
-      total,
+      totalDb,
       approvedBusinessIds,
       approvedJobIds,
       approvedPropertyDocs,
@@ -452,42 +477,117 @@ export const getAdminModuleTracking = async (req, res) => {
       ...approvedMarketplaceIds,
     ];
 
+    const summaryStatsMatch = {
+      listingId: { $in: allApprovedIds },
+      ...(hasDateFilter ? { createdAt: dateMatch } : {}),
+    };
+
     const modelEventTotals =
       allApprovedIds.length > 0
         ? await ListingStats.aggregate([
-            { $match: { listingId: { $in: allApprovedIds } } },
+            { $match: summaryStatsMatch },
             { $group: { _id: { model: "$listingModel", type: "$type" }, count: { $sum: 1 } } },
           ])
         : [];
 
     const listingIds = rowsOrAll.map((r) => r._id);
+    const perListingMatch = {
+      listingId: { $in: listingIds },
+      listingModel: cfg.modelName,
+      ...(hasDateFilter ? { createdAt: dateMatch } : {}),
+    };
     const perListingAgg =
       listingIds.length > 0
         ? await ListingStats.aggregate([
-            {
-              $match: {
-                listingId: { $in: listingIds },
-                listingModel: cfg.modelName,
-              },
-            },
+            { $match: perListingMatch },
             {
               $group: {
                 _id: { listingId: "$listingId", type: "$type" },
                 count: { $sum: 1 },
+                lastAt: { $max: "$createdAt" },
               },
             },
           ])
         : [];
 
     const statsByListing = new Map();
+    const lastByListing = new Map();
     for (const entry of perListingAgg) {
       const key = String(entry._id.listingId);
       if (!statsByListing.has(key)) statsByListing.set(key, {});
+      if (!lastByListing.has(key)) lastByListing.set(key, {});
       statsByListing.get(key)[entry._id.type] = entry.count;
+      lastByListing.get(key)[entry._id.type] = entry.lastAt || null;
     }
 
+    const pickMaxDate = (dates = []) => {
+      let best = null;
+      let bestMs = 0;
+      for (const d of dates) {
+        if (!d) continue;
+        const ms = new Date(d).getTime();
+        if (!Number.isNaN(ms) && ms > bestMs) {
+          bestMs = ms;
+          best = d;
+        }
+      }
+      return best;
+    };
+
     let items = rowsOrAll.map((row) => {
-      const s = statsByListing.get(String(row._id)) || {};
+      const key = String(row._id);
+      const s = statsByListing.get(key) || {};
+      const last = lastByListing.get(key) || {};
+
+      const views = hasDateFilter
+        ? Number(s.view || 0)
+        : Math.max(Number(row.views || 0), Number(s.view || 0));
+      const calls = hasDateFilter
+        ? Number(s.call || 0)
+        : Math.max(Number(row.calls || 0), Number(s.call || 0));
+      const whatsapp = hasDateFilter
+        ? Number(s.whatsapp || 0)
+        : Math.max(Number(row.whatsapp || 0), Number(s.whatsapp || 0));
+      const websiteVisits = Number(s.website_visit || 0);
+      const leads = hasDateFilter
+        ? Number(s.lead || 0)
+        : Math.max(Number(row.leads || 0), Number(s.lead || 0));
+      const reviews = Number(s.review || 0);
+      const impressions = hasDateFilter
+        ? Number(s.impression || 0)
+        : Math.max(Number(row.impressions || 0), Number(s.impression || 0));
+      const clicks = hasDateFilter
+        ? Number(s.click || 0)
+        : Math.max(Number(row.clicks || 0), Number(s.click || 0));
+      const applicationClicks = hasDateFilter
+        ? Number(s.application_click || 0)
+        : Math.max(Number(row.applicationClicks || 0), Number(s.application_click || 0));
+
+      const totalActions =
+        modKey === "job"
+          ? clicks + applicationClicks
+          : calls + whatsapp + websiteVisits + leads;
+
+      const lastEvents = {
+        lastViewAt: last.view || null,
+        lastCallAt: last.call || null,
+        lastWhatsappAt: last.whatsapp || null,
+        lastWebsiteVisitAt: last.website_visit || null,
+        lastLeadAt: last.lead || null,
+        lastClickAt: last.click || null,
+        lastApplicationClickAt: last.application_click || null,
+        lastActivityAt: pickMaxDate([
+          last.view,
+          last.call,
+          last.whatsapp,
+          last.website_visit,
+          last.lead,
+          last.click,
+          last.application_click,
+          last.review,
+        ]),
+      };
+
       return {
         _id: row._id,
         title: row.businessName || row.title || "Untitled",
@@ -496,25 +596,73 @@ export const getAdminModuleTracking = async (req, res) => {
         createdAt: row.createdAt,
         user: row.createdBy || null,
         stats: {
-          views: Math.max(Number(row.views || 0), Number(s.view || 0)),
-          calls: Math.max(Number(row.calls || 0), Number(s.call || 0)),
-          whatsapp: Math.max(Number(row.whatsapp || 0), Number(s.whatsapp || 0)),
-          websiteVisits: Number(s.website_visit || 0),
-          leads: Math.max(Number(row.leads || 0), Number(s.lead || 0)),
-          reviews: Number(s.review || 0),
-          impressions: Math.max(Number(row.impressions || 0), Number(s.impression || 0)),
-          clicks: Math.max(Number(row.clicks || 0), Number(s.click || 0)),
-          applicationClicks: Math.max(
-            Number(row.applicationClicks || 0),
-            Number(s.application_click || 0)
-          ),
+          views,
+          calls,
+          whatsapp,
+          websiteVisits,
+          leads,
+          reviews,
+          impressions,
+          clicks,
+          applicationClicks,
+          totalActions,
         },
+        lastEvents,
       };
     });
 
+    if (minViews !== null && minViews > 0) {
+      items = items.filter((item) => Number(item.stats?.views || 0) >= minViews);
+    }
+
+    if (activity) {
+      const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      items = items.filter((item) => {
+        const st = item.stats || {};
+        const le = item.lastEvents || {};
+        if (activity === "has_calls") return st.calls > 0;
+        if (activity === "no_calls") return st.calls === 0;
+        if (activity === "has_whatsapp") return st.whatsapp > 0;
+        if (activity === "has_leads") return st.leads > 0;
+        if (activity === "has_views") return st.views > 0;
+        if (activity === "no_views") return st.views === 0;
+        if (activity === "has_website_clicks") return st.websiteVisits > 0;
+        if (activity === "active_7d") {
+          return Boolean(
+            le.lastActivityAt && new Date(le.lastActivityAt).getTime() >= sevenDaysAgo,
+          );
+        }
+        return true;
+      });
+    }
+
+    let total = totalDb;
     if (!isDirectDbSort) {
-      const metricKey = sortBy;
+      total = items.length;
+      const toMs = (dt) => (dt ? new Date(dt).getTime() || 0 : 0);
+
       items.sort((a, b) => {
+        if (sortBy === "recent") {
+          return toMs(b.createdAt) - toMs(a.createdAt);
+        }
+        if (sortBy === "lastCall") {
+          const diff = toMs(b.lastEvents?.lastCallAt) - toMs(a.lastEvents?.lastCallAt);
+          return diff !== 0 ? diff : Number(b.stats?.calls || 0) - Number(a.stats?.calls || 0);
+        }
+        if (sortBy === "lastWhatsapp") {
+          const diff = toMs(b.lastEvents?.lastWhatsappAt) - toMs(a.lastEvents?.lastWhatsappAt);
+          return diff !== 0 ? diff : Number(b.stats?.whatsapp || 0) - Number(a.stats?.whatsapp || 0);
+        }
+        if (sortBy === "lastView") {
+          const diff = toMs(b.lastEvents?.lastViewAt) - toMs(a.lastEvents?.lastViewAt);
+          return diff !== 0 ? diff : Number(b.stats?.views || 0) - Number(a.stats?.views || 0);
+        }
+        if (sortBy === "lastActivity") {
+          const diff = toMs(b.lastEvents?.lastActivityAt) - toMs(a.lastEvents?.lastActivityAt);
+          return diff !== 0 ? diff : Number(b.stats?.totalActions || 0) - Number(a.stats?.totalActions || 0);
+        }
+
+        const metricKey = sortBy;
         const diff = Number(b.stats?.[metricKey] || 0) - Number(a.stats?.[metricKey] || 0);
         if (diff !== 0) return diff;
         return Number(b.stats?.views || 0) - Number(a.stats?.views || 0);
@@ -543,18 +691,20 @@ export const getAdminModuleTracking = async (req, res) => {
       }
     }
 
-    const sumDocField = (docs, field) =>
-      docs.reduce((acc, d) => acc + Number(d[field] || 0), 0);
+    if (!hasDateFilter) {
+      const sumDocField = (docs, field) =>
+        docs.reduce((acc, d) => acc + Number(d[field] || 0), 0);
 
-    summary.property.view = Math.max(summary.property.view, sumDocField(approvedPropertyDocs, "views"));
-    summary.property.call = Math.max(summary.property.call, sumDocField(approvedPropertyDocs, "calls"));
-    summary.property.whatsapp = Math.max(summary.property.whatsapp, sumDocField(approvedPropertyDocs, "whatsapp"));
-    summary.property.lead = Math.max(summary.property.lead, sumDocField(approvedPropertyDocs, "leads"));
+      summary.property.view = Math.max(summary.property.view, sumDocField(approvedPropertyDocs, "views"));
+      summary.property.call = Math.max(summary.property.call, sumDocField(approvedPropertyDocs, "calls"));
+      summary.property.whatsapp = Math.max(summary.property.whatsapp, sumDocField(approvedPropertyDocs, "whatsapp"));
+      summary.property.lead = Math.max(summary.property.lead, sumDocField(approvedPropertyDocs, "leads"));
 
-    summary.marketplace.view = Math.max(summary.marketplace.view, sumDocField(approvedMarketplaceDocs, "views"));
-    summary.marketplace.call = Math.max(summary.marketplace.call, sumDocField(approvedMarketplaceDocs, "calls"));
-    summary.marketplace.whatsapp = Math.max(summary.marketplace.whatsapp, sumDocField(approvedMarketplaceDocs, "whatsapp"));
-    summary.marketplace.lead = Math.max(summary.marketplace.lead, sumDocField(approvedMarketplaceDocs, "leads"));
+      summary.marketplace.view = Math.max(summary.marketplace.view, sumDocField(approvedMarketplaceDocs, "views"));
+      summary.marketplace.call = Math.max(summary.marketplace.call, sumDocField(approvedMarketplaceDocs, "calls"));
+      summary.marketplace.whatsapp = Math.max(summary.marketplace.whatsapp, sumDocField(approvedMarketplaceDocs, "whatsapp"));
+      summary.marketplace.lead = Math.max(summary.marketplace.lead, sumDocField(approvedMarketplaceDocs, "leads"));
+    }
 
     return successData(res, 200, true, "Admin tracking fetched successfully", {
       module: modKey,
@@ -605,11 +755,13 @@ export const getCategoryListingCounts = async (req, res) => {
         $group: {
           _id: { category: "$category", city: cityField },
           count: { $sum: 1 },
+          views: { $sum: { $ifNull: ["$views", 0] } },
         },
       },
     ]);
 
     const totalByCategory = {};
+    const viewsByCategory = {};
     const byCategoryAndCity = {};
 
     for (const row of agg) {
@@ -618,6 +770,7 @@ export const getCategoryListingCounts = async (req, res) => {
       if (!catId) continue;
 
       totalByCategory[catId] = (totalByCategory[catId] || 0) + row.count;
+      viewsByCategory[catId] = (viewsByCategory[catId] || 0) + Number(row.views || 0);
       if (cityId) {
         if (!byCategoryAndCity[catId]) byCategoryAndCity[catId] = {};
         byCategoryAndCity[catId][cityId] =
@@ -628,6 +781,7 @@ export const getCategoryListingCounts = async (req, res) => {
     return successData(res, 200, true, "Category listing counts fetched", {
       type: modKey,
       totalByCategory,
+      viewsByCategory,
       byCategoryAndCity,
     });
   } catch (err) {

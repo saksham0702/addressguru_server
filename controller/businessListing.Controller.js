@@ -970,6 +970,32 @@ export const getFeaturesAndAdditionalFieldsByCategorySlug = async (
   }
 };
 
+// ─── Helper: check if requester is Admin (1) or Editor (2) ───────────────────
+const isRequesterAdminOrEditor = async (req) => {
+  const userRole = req.user?.role;
+  const userRoles = Array.isArray(req.user?.roles)
+    ? req.user.roles.map(Number)
+    : userRole
+      ? [Number(userRole)]
+      : [];
+  if (userRoles.some((r) => [1, 2].includes(r))) return true;
+
+  const requesterId = req.user?.id || req.user?._id;
+  if (!requesterId) return false;
+
+  try {
+    const dbUser = await User.findById(requesterId).select("roles role").lean();
+    const dbRoles = Array.isArray(dbUser?.roles)
+      ? dbUser.roles.map(Number)
+      : dbUser?.role
+        ? [Number(dbUser.role)]
+        : [];
+    return dbRoles.some((r) => [1, 2].includes(r));
+  } catch {
+    return false;
+  }
+};
+
 // ─── GET ALL (paginated + filtered) ───────────────────────────────────────────
 export const getAllListingsWithPaginationAndFilters = async (req, res) => {
   try {
@@ -1036,7 +1062,10 @@ export const getAllListingsWithPaginationAndFilters = async (req, res) => {
         .populate("category", "name")
         .populate("subCategory", "name")
         .populate("city", "name")
-        .populate("plan", "name")
+        .populate(
+          "plan",
+          "flags name slug theme planCode price displayOrder tableFeatures",
+        )
         .populate("createdBy", "name")
         .sort({ createdAt: -1 })
         .skip(skip)
@@ -1048,6 +1077,17 @@ export const getAllListingsWithPaginationAndFilters = async (req, res) => {
       BusinessListing.countDocuments({ isDeleted: false, status: "approved" }), // ✅
       BusinessListing.countDocuments({ isDeleted: false, status: "rejected" }), // ✅
     ]);
+
+    const isAdminOrEditor = await isRequesterAdminOrEditor(req);
+    const requesterId = req.user?.id || req.user?._id;
+    listings.forEach((l) => {
+      const ownerId = l.createdBy?._id || l.createdBy;
+      const isOwner =
+        Boolean(requesterId && ownerId && String(ownerId) === String(requesterId));
+      applyBusinessPlanGating(l, {
+        bypassPublicPlanGate: isAdminOrEditor || isOwner,
+      });
+    });
 
     // ✅ Return empty array instead of 404 — better UX for filtered results
     return successData(res, 200, true, "Listings fetched successfully", {
@@ -1539,7 +1579,7 @@ export const getListingsByCategoryAndCity = async (req, res) => {
         ? await BusinessListing.find({ _id: { $in: pageIds } })
             .select(
               "businessName slug logo images businessAddress locality workingHours description " +
-                "category subCategory city countryCode mobileNumber " +
+                "category subCategory city countryCode mobileNumber websiteLink socialLinks createdBy " +
                 "facilities services courses paymentModes additionalFields " +
                 "isVerified isPublished status createdAt views plan planStatus planExpiryDate paymentStatus",
             )
@@ -1629,6 +1669,8 @@ export const getListingsByCategoryAndCity = async (req, res) => {
     });
 
     // Attach stats + plan-gated fields
+    const isAdminOrEditor = await isRequesterAdminOrEditor(req);
+    const requesterId = req.user?.id || req.user?._id;
     listings.forEach((l) => {
       const lid = l._id.toString();
       const s = statsMap[lid] || {};
@@ -1646,8 +1688,15 @@ export const getListingsByCategoryAndCity = async (req, res) => {
       };
       l.views = s.view || 0;
 
-      // ── PLAN-BASED GATING (same rule as single-listing controller) ──────
-      applyBusinessPlanGating(l);
+      // ── PLAN-BASED GATING (owner + admin/editor bypass) ─────────────────
+      const isOwner =
+        Boolean(requesterId && l.createdBy && String(l.createdBy) === String(requesterId));
+      applyBusinessPlanGating(l, {
+        bypassPublicPlanGate: isAdminOrEditor || isOwner,
+      });
+      if (!isAdminOrEditor && !isOwner) {
+        delete l.createdBy;
+      }
 
       // Starting price from rooms or additionalFields
       let startingPrice = roomPriceMap[lid] || null;
@@ -1828,7 +1877,8 @@ export const getListingBySlug = async (req, res) => {
     }
 
     // ── PLAN-BASED FEATURE GATING ──────────────────────────────────────────
-    const bypassPublicPlanGate = isAdminOrEditor || (isOwner && isEditMode);
+    // Logged-in owner (for their own listing) and admin/editor always see all fields.
+    const bypassPublicPlanGate = isAdminOrEditor || isOwner;
 
     applyBusinessPlanGating(listing, { bypassPublicPlanGate });
     // ─────────────────────────────────────────────────────────────────────
@@ -2324,7 +2374,24 @@ export const getApprovedListings = async (req, res) => {
     const listings = await BusinessListing.find({
       status: "approved",
       isDeleted: false,
+    })
+      .populate(
+        "plan",
+        "flags name slug theme planCode price displayOrder tableFeatures",
+      )
+      .lean();
+
+    const isAdminOrEditor = await isRequesterAdminOrEditor(req);
+    const requesterId = req.user?.id || req.user?._id;
+    listings.forEach((l) => {
+      const isOwner = Boolean(
+        requesterId && l.createdBy && String(l.createdBy) === String(requesterId),
+      );
+      applyBusinessPlanGating(l, {
+        bypassPublicPlanGate: isAdminOrEditor || isOwner,
+      });
     });
+
     return successData(
       res,
       200,
@@ -3092,8 +3159,28 @@ export const getRecentListings = async (req, res) => {
       .sort({ createdAt: -1 })
       .limit(5)
       .populate("category", "name iconSvg")
-      .select("businessName businessAddress slug category images")
+      .populate(
+        "plan",
+        "flags name slug theme planCode price displayOrder tableFeatures",
+      )
+      .select(
+        "businessName businessAddress slug category images plan planStatus planExpiryDate paymentStatus createdBy",
+      )
       .lean();
+
+    const isAdminOrEditor = await isRequesterAdminOrEditor(req);
+    const requesterId = req.user?.id || req.user?._id;
+    listings.forEach((l) => {
+      const isOwner = Boolean(
+        requesterId && l.createdBy && String(l.createdBy) === String(requesterId),
+      );
+      applyBusinessPlanGating(l, {
+        bypassPublicPlanGate: isAdminOrEditor || isOwner,
+      });
+      if (!isAdminOrEditor && !isOwner) {
+        delete l.createdBy;
+      }
+    });
     return successData(
       res,
       200,
