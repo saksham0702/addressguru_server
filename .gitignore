@@ -18,8 +18,8 @@ seeds/*
 imports/*
 
 # Logs
-src/logs/
-logs/
+/src/logs/
+/logs/
 *.log
 
 # OS files
@@ -38,11 +38,8 @@ dist/
 build/
 
 uploads/*
+!uploads/.gitkeep
 
-# Docker
-.dockerignore
+# Legacy dev compose ignored (monorepo uses root docker-compose.yml)
 .env.docker
-Dockerfile
-docker-compose.yml
-*.yml
 postman_collections/

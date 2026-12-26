@@ -1,21 +1,16 @@
-# Use official Node.js image
-FROM node:20-alpine
-
-# Use /app as the working directory
+FROM node:22-alpine AS runner
 WORKDIR /app
 
-# Copy package.json and package-lock.json
-COPY package*.json ./
+ENV NODE_ENV=production
 
-# Install dependencies (only production if needed, but we'll install all for local dev)
-RUN npm install
+COPY package.json package-lock.json ./
+# Remove husky git-hook prepare script so production install without devDeps succeeds
+# Use `npm install --omit=dev` because backend/package-lock.json has drifted entries
+RUN npm pkg delete scripts.prepare && npm install --omit=dev --no-audit --no-fund
 
-# Copy the rest of the application code
 COPY . .
+RUN mkdir -p /app/uploads
 
-# Expose the application port
 EXPOSE 5001
 
-# Default command to run the application (in development with nodemon)
-# docker-compose will override this if needed
-CMD ["npm", "run", "dev"]
+CMD ["node", "./bin/www"]

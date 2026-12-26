@@ -69,10 +69,10 @@ export const getAllPlans = async (req, res) => {
      * These roles get the FIRST plan for free.
      */
     const isFreeAccessRole = userRoles.some((role) =>
-      [2, 3].includes(Number(role)),
+      [1, 2, 3].includes(Number(role)),
     );
 
-    if (isFreeAccessRole && plans[0]) {
+    if (userRoles.some((role) => [2, 3].includes(Number(role))) && plans[0]) {
       plans[0] = {
         ...plans[0],
         price: 0,
@@ -81,7 +81,44 @@ export const getAllPlans = async (req, res) => {
       };
     }
 
-    return successData(res, 200, true, "Plans fetched successfully", { plans });
+    let visiblePlans = plans;
+
+    // For regular users who already have >= 1 listing, hide the free plan (only show paid plans)
+    if (req.user?.id && !isFreeAccessRole) {
+      const pt = planType ? String(planType).toLowerCase().trim() : "";
+      const baseQuery = { createdBy: req.user.id, isDeleted: { $ne: true } };
+      let existingCount = 0;
+
+      if (pt === "business") {
+        existingCount = await BusinessListing.countDocuments(baseQuery);
+      } else if (pt === "marketplace") {
+        existingCount = await MarketplaceListing.countDocuments(baseQuery);
+      } else if (pt === "property" || pt === "properties") {
+        existingCount = await PropertyListing.countDocuments(baseQuery);
+      } else if (pt === "job" || pt === "jobs") {
+        existingCount = await JobListing.countDocuments(baseQuery);
+      } else {
+        const counts = await Promise.all([
+          BusinessListing.countDocuments(baseQuery),
+          MarketplaceListing.countDocuments(baseQuery),
+          PropertyListing.countDocuments(baseQuery),
+          JobListing.countDocuments(baseQuery),
+        ]);
+        existingCount = counts.reduce((sum, n) => sum + n, 0);
+      }
+
+      if (existingCount >= 1) {
+        visiblePlans = plans.filter(
+          (p) =>
+            Number(p.price) > 0 &&
+            !String(p.slug || "").toLowerCase().includes("free"),
+        );
+      }
+    }
+
+    return successData(res, 200, true, "Plans fetched successfully", {
+      plans: visiblePlans,
+    });
   } catch (error) {
     console.warn("Get all plans error:", error);
     return errorData(res, 500, false, "Internal server error");
