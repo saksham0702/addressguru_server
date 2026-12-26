@@ -1,11 +1,39 @@
 node_modules
-npm-debug.log
+npm-debug.log*
 application.log
+*.log
 .git
-.env
+.gitignore
 .DS_Store
+
+# Secrets & keys — never bake into Docker images
+.env
+.env.*
+.env.docker
+config/*firebase*.json
+config/service-account.json
+config/*.p8
+*.pem
+*.key
+
+# Runtime uploads — mounted as a Docker volume at /app/uploads
 uploads/*
 !uploads/.gitkeep
+
+# Non-runtime files (tests, dev scripts, seeds, husky)
+__tests__
+.github
+.husky
+scripts
+seeds
+imports
+test-*.js
+test_*.mjs
+addcities.js
+rebuildSearchText.js
+jest.config.js
+
+# Docker meta files
 docker-compose.yml
 Dockerfile
 .dockerignore
