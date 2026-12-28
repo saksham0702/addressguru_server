@@ -24,7 +24,11 @@ import ReviewListing from "../model/reviewListingSchema.js";
 import Room from "../model/roomsSchema.js";
 import Plan from "../model/plansSchema.js";
 import { buildSearchText } from "../modules/search/search.utils.js";
-import { applyBusinessPlanGating } from "../utils/planAccess.js";
+import {
+  applyBusinessPlanGating,
+  hasUserUsedFreeListing,
+  isFreePlanDoc,
+} from "../utils/planAccess.js";
 import FollowUp from "../model/followUpSchema.js";
 import mongoose from "mongoose";
 import businessListingSchema from "../model/businessListingSchema.js";
@@ -126,6 +130,68 @@ const parseJSON = (val, fallback = null) => {
     return fallback;
   }
 };
+// ─── Helper: validate required active category features & working hours ──────
+const hasValidWorkingHours = (hours) => {
+  if (!hours || typeof hours !== "object") return false;
+  return Object.values(hours).some(
+    (s) =>
+      s &&
+      (s.is_open === "1" || s.is_open === true || s.is_open === 1) &&
+      (s.is_24_hours === "1" ||
+        s.is_24_hours === true ||
+        (Boolean(s.open_time) && Boolean(s.close_time))),
+  );
+};
+
+const validateRequiredCategoryFeatures = async (
+  categoryId,
+  { facilities = [], services = [], courses = [], paymentModes = [] } = {},
+) => {
+  const errors = {};
+  if (!categoryId) return errors;
+
+  const [catFeat, activePaymentCount] = await Promise.all([
+    categoryFeatures
+      .findOne({ category: categoryId })
+      .populate({
+        path: "facilities",
+        match: { isDeleted: false },
+        select: "_id",
+      })
+      .populate({
+        path: "services",
+        match: { isDeleted: false },
+        select: "_id",
+      })
+      .populate({
+        path: "courses",
+        match: { isDeleted: false },
+        select: "_id",
+      })
+      .lean(),
+    Feature.countDocuments({ type: "payment_mode", isDeleted: false }),
+  ]);
+
+  const activeFacilitiesCount = (catFeat?.facilities || []).length;
+  const activeServicesCount = (catFeat?.services || []).length;
+  const activeCoursesCount = (catFeat?.courses || []).length;
+
+  if (activeFacilitiesCount > 0 && toArray(facilities).length === 0) {
+    errors.facilities = "Please select at least one facility";
+  }
+  if (activeServicesCount > 0 && toArray(services).length === 0) {
+    errors.services = "Please select at least one service";
+  }
+  if (activeCoursesCount > 0 && toArray(courses).length === 0) {
+    errors.courses = "Please select at least one course";
+  }
+  if (activePaymentCount > 0 && toArray(paymentModes).length === 0) {
+    errors.payments = "Please select at least one payment method";
+  }
+
+  return errors;
+};
+
 // ─── POST /business-listings ──────────────────────────────────────────────────
 export const createListing = async (req, res) => {
   console.log("req.user testing create listing", req.user);
@@ -192,6 +258,28 @@ export const createListing = async (req, res) => {
 
     const parsedHours = parseJSON(hours, null);
     const parsedAdditionalFields = parseJSON(additional_fields, []);
+
+    const actor = await resolveActorMeta(req.user);
+    if (!actor.isAdminOrEditor) {
+      const featureErrors = await validateRequiredCategoryFeatures(category_id, {
+        facilities,
+        services,
+        courses,
+        paymentModes: payments,
+      });
+      if (!hasValidWorkingHours(parsedHours)) {
+        featureErrors.hours =
+          "Please select opening and closing timings for at least one day";
+      }
+      if (Object.keys(featureErrors).length > 0) {
+        return sendStructuredError(
+          res,
+          400,
+          Object.values(featureErrors)[0],
+          featureErrors,
+        );
+      }
+    }
 
     const { errors, validated } = await validateAdditionalFields(
       Array.isArray(parsedAdditionalFields) ? parsedAdditionalFields : [],
@@ -398,6 +486,31 @@ export const updateListingStep = async (req, res) => {
         const parsedHours = parseJSON(hours, null);
         const parsedAdditionalFields = parseJSON(additional_fields, []);
 
+        if (!isAdminOrEditor) {
+          const targetCategoryId = category_id || listing.category;
+          const featureErrors = await validateRequiredCategoryFeatures(
+            targetCategoryId,
+            {
+              facilities,
+              services,
+              courses,
+              paymentModes: payments,
+            },
+          );
+          if (!hasValidWorkingHours(parsedHours)) {
+            featureErrors.hours =
+              "Please select opening and closing timings for at least one day";
+          }
+          if (Object.keys(featureErrors).length > 0) {
+            return sendStructuredError(
+              res,
+              400,
+              Object.values(featureErrors)[0],
+              featureErrors,
+            );
+          }
+        }
+
         const { errors, validated } = await validateAdditionalFields(
           Array.isArray(parsedAdditionalFields) ? parsedAdditionalFields : [],
         );
@@ -422,6 +535,39 @@ export const updateListingStep = async (req, res) => {
 
       /* ── STEP 2 – CONTACT & SOCIAL DETAILS (COMBINED) ── */
       case 2: {
+        if (!isAdminOrEditor) {
+          if (
+            listing.stepCompleted < 1 ||
+            !listing.businessName?.trim() ||
+            !listing.businessAddress?.trim() ||
+            !listing.description?.trim()
+          ) {
+            return errorData(
+              res,
+              400,
+              false,
+              "Please complete Step 1 (Business Information) before proceeding to Step 2",
+            );
+          }
+          const step1FeatErrors = await validateRequiredCategoryFeatures(
+            listing.category,
+            {
+              facilities: listing.facilities,
+              services: listing.services,
+              courses: listing.courses,
+              paymentModes: listing.paymentModes,
+            },
+          );
+          if (Object.keys(step1FeatErrors).length > 0) {
+            return sendStructuredError(
+              res,
+              400,
+              "Please complete Step 1 (select required facilities, services, and payment modes) before proceeding to Step 2",
+              step1FeatErrors,
+            );
+          }
+        }
+
         if (
           req.body.hasWebsite !== undefined &&
           req.body.hasWebsite !== null
@@ -506,6 +652,48 @@ export const updateListingStep = async (req, res) => {
       case 3: {
         const isMedia = req.files?.logo?.[0] || req.body.existing_logo || req.files?.images?.length > 0 || req.body.images;
         if (isMedia) {
+          if (!isAdminOrEditor) {
+            if (listing.stepCompleted < 2) {
+              return errorData(
+                res,
+                400,
+                false,
+                "Please complete Step 1 and Step 2 before uploading images",
+              );
+            }
+            const step1FeatErrors = await validateRequiredCategoryFeatures(
+              listing.category,
+              {
+                facilities: listing.facilities,
+                services: listing.services,
+                courses: listing.courses,
+                paymentModes: listing.paymentModes,
+              },
+            );
+            if (Object.keys(step1FeatErrors).length > 0) {
+              return sendStructuredError(
+                res,
+                400,
+                "Please complete Step 1 (select required facilities, services, and payment modes) before uploading images",
+                step1FeatErrors,
+              );
+            }
+            if (
+              !listing.contactPersonName ||
+              !listing.email ||
+              !listing.mobileNumber ||
+              !listing.city ||
+              !listing.locality
+            ) {
+              return errorData(
+                res,
+                400,
+                false,
+                "Please complete Step 2 (Contact & Social details) before uploading images",
+              );
+            }
+          }
+
           const hasNewLogo = req.files?.logo?.[0];
           const hasExistingLogo = req.body.existing_logo;
           const hasNewImages = req.files?.images?.length > 0;
@@ -574,7 +762,58 @@ export const updateListingStep = async (req, res) => {
           if (listing.stepCompleted < 3) {
             return errorData(res, 400, false, "Please complete all previous steps before publishing");
           }
-          listing.plan = req.body.plan_id || null;
+          if (!isAdminOrEditor) {
+            const step1FeatErrors = await validateRequiredCategoryFeatures(
+              listing.category,
+              {
+                facilities: listing.facilities,
+                services: listing.services,
+                courses: listing.courses,
+                paymentModes: listing.paymentModes,
+              },
+            );
+            if (Object.keys(step1FeatErrors).length > 0) {
+              return sendStructuredError(
+                res,
+                400,
+                "Please complete Step 1 (select required facilities, services, and payment modes) before publishing",
+                step1FeatErrors,
+              );
+            }
+            if (!listing.logo || !Array.isArray(listing.images) || listing.images.length === 0) {
+              return errorData(
+                res,
+                400,
+                false,
+                "Please upload a logo and at least one image before publishing",
+              );
+            }
+          }
+
+          const selectedPlan = await Plan.findById(req.body.plan_id)
+            .select("_id price slug name planType")
+            .lean();
+          if (!selectedPlan) {
+            return errorData(res, 404, false, "Selected plan not found");
+          }
+
+          if (isFreePlanDoc(selectedPlan) && !isAdminOrEditor) {
+            const alreadyUsedFree = await hasUserUsedFreeListing({
+              userId: req.user.id,
+              planType: "business",
+              excludeListingId: listing._id,
+            });
+            if (alreadyUsedFree) {
+              return errorData(
+                res,
+                403,
+                false,
+                "You have already used your 1 free listing. Please choose a paid plan to publish this listing.",
+              );
+            }
+          }
+
+          listing.plan = selectedPlan._id;
           listing.isPublished = true;
         } else {
           listing.seo = {
@@ -587,6 +826,14 @@ export const updateListingStep = async (req, res) => {
 
       /* ── STEP 5 – MEDIA ── */
       case 5: {
+        if (!isAdminOrEditor && listing.stepCompleted < 2) {
+          return errorData(
+            res,
+            400,
+            false,
+            "Please complete previous steps before uploading images",
+          );
+        }
         const hasNewLogo = req.files?.logo?.[0];
         const hasExistingLogo = req.body.existing_logo;
         const hasNewImages = req.files?.images?.length > 0;
@@ -640,7 +887,30 @@ export const updateListingStep = async (req, res) => {
             "Please complete all previous steps before publishing",
           );
         }
-        listing.plan = req.body.plan_id || null;
+        const selectedPlan = req.body.plan_id
+          ? await Plan.findById(req.body.plan_id)
+              .select("_id price slug name planType")
+              .lean()
+          : null;
+        if (!selectedPlan) {
+          return errorData(res, 404, false, "Selected plan not found");
+        }
+        if (isFreePlanDoc(selectedPlan) && !isAdminOrEditor) {
+          const alreadyUsedFree = await hasUserUsedFreeListing({
+            userId: req.user.id,
+            planType: "business",
+            excludeListingId: listing._id,
+          });
+          if (alreadyUsedFree) {
+            return errorData(
+              res,
+              403,
+              false,
+              "You have already used your 1 free listing. Please choose a paid plan to publish this listing.",
+            );
+          }
+        }
+        listing.plan = selectedPlan._id;
         listing.isPublished = true;
         break;
       }
