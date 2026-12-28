@@ -10,6 +10,7 @@ import mongoose from "mongoose";
 
 import slugify from "slugify";
 import { createOrderService } from "../modules/payment/payment.service.js";
+import { hasUserUsedFreeListing, isFreePlanDoc } from "../utils/planAccess.js";
 
 // ─── GET ALL ACTIVE PLANS ──────────────────────────────────────────────────
 
@@ -82,42 +83,26 @@ export const getAllPlans = async (req, res) => {
     }
 
     let visiblePlans = plans;
+    let freePlanUsed = false;
 
-    // For regular users who already have >= 1 listing, hide the free plan (only show paid plans)
+    // For regular users who already used a free listing, hide the free plan (only show paid plans)
     if (req.user?.id && !isFreeAccessRole) {
       const pt = planType ? String(planType).toLowerCase().trim() : "";
-      const baseQuery = { createdBy: req.user.id, isDeleted: { $ne: true } };
-      let existingCount = 0;
+      const excludeListingId = req.query.excludeListingId || null;
+      freePlanUsed = await hasUserUsedFreeListing({
+        userId: req.user.id,
+        planType: pt || "business",
+        excludeListingId,
+      });
 
-      if (pt === "business") {
-        existingCount = await BusinessListing.countDocuments(baseQuery);
-      } else if (pt === "marketplace") {
-        existingCount = await MarketplaceListing.countDocuments(baseQuery);
-      } else if (pt === "property" || pt === "properties") {
-        existingCount = await PropertyListing.countDocuments(baseQuery);
-      } else if (pt === "job" || pt === "jobs") {
-        existingCount = await JobListing.countDocuments(baseQuery);
-      } else {
-        const counts = await Promise.all([
-          BusinessListing.countDocuments(baseQuery),
-          MarketplaceListing.countDocuments(baseQuery),
-          PropertyListing.countDocuments(baseQuery),
-          JobListing.countDocuments(baseQuery),
-        ]);
-        existingCount = counts.reduce((sum, n) => sum + n, 0);
-      }
-
-      if (existingCount >= 1) {
-        visiblePlans = plans.filter(
-          (p) =>
-            Number(p.price) > 0 &&
-            !String(p.slug || "").toLowerCase().includes("free"),
-        );
+      if (freePlanUsed) {
+        visiblePlans = plans.filter((p) => !isFreePlanDoc(p));
       }
     }
 
     return successData(res, 200, true, "Plans fetched successfully", {
       plans: visiblePlans,
+      freePlanUsed,
     });
   } catch (error) {
     console.warn("Get all plans error:", error);
@@ -400,7 +385,24 @@ export const upgradePlan = async (req, res) => {
     }
 
     // FREE PLAN FLOW
-    if (plan.price === 0) {
+    if (isFreePlanDoc(plan)) {
+      const isFreeAccessRole = userRoles.map(Number).some((r) => [1, 2, 3].includes(r));
+      if (!isFreeAccessRole) {
+        const alreadyUsedFree = await hasUserUsedFreeListing({
+          userId,
+          planType: normalizedType,
+          excludeListingId: targetListingId,
+        });
+        if (alreadyUsedFree) {
+          return errorData(
+            res,
+            403,
+            false,
+            "You have already used your 1 free listing. Please choose a paid plan to publish this listing.",
+          );
+        }
+      }
+
       await Model.findByIdAndUpdate(
         targetListingId,
         {

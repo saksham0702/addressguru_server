@@ -1,8 +1,105 @@
+import mongoose from "mongoose";
+import Plan from "../model/plansSchema.js";
+import User from "../model/userSchema.js";
+import BusinessListing from "../model/businessListingSchema.js";
+import MarketplaceListing from "../model/marketplaceListingSchema.js";
+import PropertyListing from "../model/propertiesListingSchema.js";
+import JobListing from "../model/jobsListingSchema.js";
+
 /**
  * Plan-based feature gating helper for BusinessListing responses.
  * Uses `plan.tableFeatures` (active schema), `plan.flags` (legacy fallback),
  * `planStatus`, `planExpiryDate`, and `paymentStatus`.
  */
+
+export const isFreePlanDoc = (plan) => {
+  if (!plan) return false;
+  const price = Number(plan.price ?? 0);
+  const slug = String(plan.slug || "").toLowerCase();
+  const name = String(plan.name || "").trim().toLowerCase();
+  return price <= 0 || slug.includes("free") || /^free\b/.test(name);
+};
+
+const resolveListingModelsForPlanType = (planType) => {
+  const pt = String(planType || "").toLowerCase().trim();
+  if (pt === "business") return [{ Model: BusinessListing, planType: "business" }];
+  if (pt === "marketplace") return [{ Model: MarketplaceListing, planType: "marketplace" }];
+  if (pt === "property" || pt === "properties") {
+    return [{ Model: PropertyListing, planType: "property" }];
+  }
+  if (pt === "job" || pt === "jobs") return [{ Model: JobListing, planType: "job" }];
+  return [
+    { Model: BusinessListing, planType: "business" },
+    { Model: MarketplaceListing, planType: "marketplace" },
+    { Model: PropertyListing, planType: "property" },
+    { Model: JobListing, planType: "job" },
+  ];
+};
+
+/**
+ * Returns true if a non-privileged user (not role 1=admin, 2=editor, 3=agent)
+ * has already used a free plan listing for the given planType.
+ * Pass `excludeListingId` so a user completing/editing their 1st free listing is never blocked.
+ */
+export const hasUserUsedFreeListing = async ({
+  userId,
+  planType = "business",
+  excludeListingId = null,
+}) => {
+  if (!userId) return false;
+
+  const user = await User.findById(userId).select("roles role").lean();
+  const userRoles = Array.isArray(user?.roles)
+    ? user.roles.map(Number)
+    : user?.role
+      ? [Number(user.role)]
+      : [];
+  const isFreeAccessRole = userRoles.some((r) => [1, 2, 3].includes(r));
+  if (isFreeAccessRole) return false;
+
+  const targets = resolveListingModelsForPlanType(planType);
+  const excludeObjId =
+    excludeListingId && mongoose.Types.ObjectId.isValid(String(excludeListingId))
+      ? new mongoose.Types.ObjectId(String(excludeListingId))
+      : null;
+
+  const freePlanDocs = await Plan.find({
+    isDeleted: { $ne: true },
+    $or: [{ price: { $lte: 0 } }, { slug: /free/i }, { name: /^free\b/i }],
+  })
+    .select("_id planType")
+    .lean();
+
+  for (const target of targets) {
+    const freePlanIds = freePlanDocs
+      .filter((p) => {
+        const pt = String(p.planType || "").toLowerCase();
+        if (target.planType === "job") return pt === "job" || pt === "jobs";
+        if (target.planType === "property") return pt === "property" || pt === "properties";
+        return pt === target.planType;
+      })
+      .map((p) => p._id);
+
+    const orClauses = [{ planStatus: "free" }];
+    if (freePlanIds.length > 0) {
+      orClauses.push({ plan: { $in: freePlanIds } });
+    }
+
+    const query = {
+      createdBy: userId,
+      isDeleted: { $ne: true },
+      $or: orClauses,
+    };
+    if (excludeObjId) {
+      query._id = { $ne: excludeObjId };
+    }
+
+    const count = await target.Model.countDocuments(query);
+    if (count >= 1) return true;
+  }
+
+  return false;
+};
 
 const normalizeFeatureToken = (value) =>
   String(value || "")

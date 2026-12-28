@@ -19,6 +19,7 @@ import {
   verifyPaymentSignature,
 } from "../../config/razorpay.config.js";
 import User from "../../model/userSchema.js";
+import { hasUserUsedFreeListing, isFreePlanDoc } from "../../utils/planAccess.js";
 
 const MODEL_BY_PLAN_TYPE = {
   business: BusinessListing,
@@ -279,7 +280,22 @@ export const createOrderService = async ({
   /*
    * FREE PLAN
    */
-  if (plan.price === 0 || isRoleBasedFreePlan) {
+  if (isFreePlanDoc(plan) || isRoleBasedFreePlan) {
+    if (!isRoleBasedFreePlan) {
+      const alreadyUsedFree = await hasUserUsedFreeListing({
+        userId,
+        planType: plan.planType,
+        excludeListingId: listingId,
+      });
+      if (alreadyUsedFree) {
+        const err = new Error(
+          "You have already used your 1 free listing. Please choose a paid plan to publish this listing.",
+        );
+        err.statusCode = 403;
+        throw err;
+      }
+    }
+
     const freePlan = plan.toObject();
 
     // Make it free only for this transaction
