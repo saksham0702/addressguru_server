@@ -1350,7 +1350,37 @@ export const getAllListingsWithPaginationAndFilters = async (req, res) => {
 
     const isAdminOrEditor = await isRequesterAdminOrEditor(req);
     const requesterId = req.user?.id || req.user?._id;
+    const allIds = listings.map((l) => l._id);
+    const allStatsMap = {};
+    if (allIds.length > 0) {
+      const statsData = await ListingStats.aggregate([
+        { $match: { listingId: { $in: allIds } } },
+        {
+          $group: {
+            _id: { listingId: "$listingId", type: "$type" },
+            count: { $sum: 1 },
+          },
+        },
+      ]);
+      statsData.forEach((s) => {
+        const lid = s._id.listingId.toString();
+        if (!allStatsMap[lid]) allStatsMap[lid] = {};
+        allStatsMap[lid][s._id.type] = s.count;
+      });
+    }
     listings.forEach((l) => {
+      const s = allStatsMap[l._id.toString()] || {};
+      const resolvedViews = Math.max(Number(l.views || 0), s.view || 0);
+      l.statistics = {
+        totalViews: resolvedViews,
+        totalCalls: s.call || 0,
+        totalWhatsapp: s.whatsapp || 0,
+        websiteVisits: s.website_visit || 0,
+        totalLeads: s.lead || 0,
+        totalReviews: s.review || 0,
+      };
+      l.views = resolvedViews;
+
       const ownerId = l.createdBy?._id || l.createdBy;
       const isOwner =
         Boolean(requesterId && ownerId && String(ownerId) === String(requesterId));
@@ -1946,9 +1976,11 @@ export const getListingsByCategoryAndCity = async (req, res) => {
       const s = statsMap[lid] || {};
       const rs = reviewStatsMap[lid] || {};
 
+      const resolvedViews = Math.max(Number(l.views || 0), s.view || 0);
       l.statistics = {
-        totalViews: s.view || 0,
+        totalViews: resolvedViews,
         totalCalls: s.call || 0,
+        totalWhatsapp: s.whatsapp || 0,
         websiteVisits: s.website_visit || 0,
         totalLeads: s.lead || 0,
         totalReviews: rs.reviewCount || 0,
@@ -1956,7 +1988,7 @@ export const getListingsByCategoryAndCity = async (req, res) => {
           ? Number(rs.averageRating.toFixed(1))
           : 0,
       };
-      l.views = s.view || 0;
+      l.views = resolvedViews;
 
       // ── PLAN-BASED GATING (owner + admin/editor bypass) ─────────────────
       const isOwner =
@@ -2158,16 +2190,19 @@ export const getListingBySlug = async (req, res) => {
       { $group: { _id: "$type", count: { $sum: 1 } } },
     ]);
 
-    const statsMap = { view: 0, call: 0, website_visit: 0, lead: 0, review: 0 };
+    const statsMap = { view: 0, call: 0, whatsapp: 0, website_visit: 0, lead: 0, review: 0 };
     aggregatedStats.forEach((s) => {
       statsMap[s._id] = s.count;
     });
 
+    const resolvedSlugViews = Math.max(Number(listing.views || 0), statsMap.view || 0);
+    listing.views = resolvedSlugViews;
     listing.statistics = {
-      totalViews: statsMap.view,
-      totalCalls: statsMap.call,
-      totalLeads: statsMap.lead,
-      websiteVisits: statsMap.website_visit,
+      totalViews: resolvedSlugViews,
+      totalCalls: statsMap.call || 0,
+      totalWhatsapp: statsMap.whatsapp || 0,
+      totalLeads: statsMap.lead || 0,
+      websiteVisits: statsMap.website_visit || 0,
     };
 
     const reviews = await ReviewListing.find({
@@ -2188,7 +2223,7 @@ export const getListingBySlug = async (req, res) => {
     listing.statistics.totalReviews = reviewCount;
     listing.statistics.averageRating = Number(averageRating.toFixed(1));
     listing.reviews = reviews;
-    listing.views = statsMap.view;
+    listing.views = resolvedSlugViews;
 
     const groupedFields = {
       logo: [],
@@ -2324,9 +2359,11 @@ export const getListingByUser = async (req, res) => {
       const s = statsMap[lid] || {};
       const rs = reviewStatsMap[lid] || {};
 
+      const resolvedUserViews = Math.max(Number(l.views || 0), s.view || 0);
       l.statistics = {
-        totalViews: s.view || 0,
+        totalViews: resolvedUserViews,
         totalCalls: s.call || 0,
+        totalWhatsapp: s.whatsapp || 0,
         websiteVisits: s.website_visit || 0,
         totalLeads: s.lead || 0,
         totalReviews: rs.reviewCount || 0,
@@ -2335,7 +2372,7 @@ export const getListingByUser = async (req, res) => {
           : 0,
       };
       // Keep backward compatibility
-      l.views = s.view || 0;
+      l.views = resolvedUserViews;
     });
 
     // Only return 404 if it's the first page and absolutely no listings exist.
@@ -3307,6 +3344,68 @@ export const getAdminCompletedListings = async (req, res) => {
       BusinessListing.countDocuments({ isDeleted: false }), // grand total for header badge
       analyticsPromise,
     ]);
+
+    // Attach aggregated engagement statistics (views, calls, whatsapp, leads, website visits, reviews)
+    const adminListingIds = listings.map((l) => l._id);
+    if (adminListingIds.length > 0) {
+      const [adminStatsData, adminReviewStatsData] = await Promise.all([
+        ListingStats.aggregate([
+          { $match: { listingId: { $in: adminListingIds } } },
+          {
+            $group: {
+              _id: { listingId: "$listingId", type: "$type" },
+              count: { $sum: 1 },
+            },
+          },
+        ]),
+        ReviewListing.aggregate([
+          {
+            $match: {
+              listingId: { $in: adminListingIds },
+              status: "approved",
+              isDeleted: false,
+            },
+          },
+          {
+            $group: {
+              _id: "$listingId",
+              averageRating: { $avg: "$rating" },
+              reviewCount: { $sum: 1 },
+            },
+          },
+        ]),
+      ]);
+
+      const adminStatsMap = {};
+      adminStatsData.forEach((s) => {
+        const lid = s._id.listingId.toString();
+        if (!adminStatsMap[lid]) adminStatsMap[lid] = {};
+        adminStatsMap[lid][s._id.type] = s.count;
+      });
+      const adminReviewMap = {};
+      adminReviewStatsData.forEach((rs) => {
+        adminReviewMap[rs._id.toString()] = rs;
+      });
+
+      listings.forEach((l) => {
+        const lid = l._id.toString();
+        const s = adminStatsMap[lid] || {};
+        const rs = adminReviewMap[lid] || {};
+        const resolvedViews = Math.max(Number(l.views || 0), s.view || 0);
+        l.statistics = {
+          totalViews: resolvedViews,
+          totalCalls: s.call || 0,
+          totalWhatsapp: s.whatsapp || 0,
+          totalLeads: s.lead || 0,
+          websiteVisits: s.website_visit || 0,
+          totalReviews: rs.reviewCount || s.review || 0,
+          averageRating: rs.averageRating
+            ? Number(rs.averageRating.toFixed(1))
+            : 0,
+        };
+        l.views = resolvedViews;
+      });
+    }
 
     let analytics = null;
     if (Array.isArray(analyticsAgg) && analyticsAgg[0]) {

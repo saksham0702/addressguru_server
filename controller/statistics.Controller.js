@@ -114,11 +114,13 @@ export const trackEvent = async (req, res) => {
     const updateField =
       eventType === "view"
         ? "statistics_totalViews"
-        : eventType === "call" || eventType === "whatsapp"
+        : eventType === "call"
           ? "statistics_totalCalls"
-          : eventType === "website_visit"
-            ? "statistics_totalWebsiteVisits"
-            : null;
+          : eventType === "whatsapp"
+            ? "statistics_totalWhatsapp"
+            : eventType === "website_visit"
+              ? "statistics_totalWebsiteVisits"
+              : null;
 
     if (updateField && ownerId) {
       await User.findByIdAndUpdate(
@@ -148,13 +150,37 @@ export const getUserOverview = async (req, res) => {
     const user = await User.findById(userId);
     if (!user) return errorData(res, 404, false, "User not found");
 
-    // Count listings by type for this user
-    const [businessCount, jobCount, propertyCount, marketplaceCount] = await Promise.all([
-      mongoose.model("BusinessListing").countDocuments({ createdBy: userId, isDeleted: false }),
-      mongoose.model("Job").countDocuments({ createdBy: userId, isDeleted: false }),
-      mongoose.model("PropertyListing").countDocuments({ createdBy: userId, isDeleted: false }),
-      mongoose.model("MarketplaceListing").countDocuments({ createdBy: userId, isDeleted: false }),
+    // Count listings by type and gather IDs for this user
+    const [businessIds, jobIds, propertyIds, marketplaceIds] = await Promise.all([
+      mongoose.model("BusinessListing").distinct("_id", { createdBy: userId, isDeleted: false }),
+      mongoose.model("Job").distinct("_id", { createdBy: userId, isDeleted: false }),
+      mongoose.model("PropertyListing").distinct("_id", { createdBy: userId, isDeleted: false }),
+      mongoose.model("MarketplaceListing").distinct("_id", { createdBy: userId, isDeleted: false }),
     ]);
+
+    const businessCount = businessIds.length;
+    const jobCount = jobIds.length;
+    const propertyCount = propertyIds.length;
+    const marketplaceCount = marketplaceIds.length;
+    const allOwnedIds = [...businessIds, ...jobIds, ...propertyIds, ...marketplaceIds];
+
+    const userStatsMap = {
+      view: 0,
+      call: 0,
+      whatsapp: 0,
+      lead: 0,
+      review: 0,
+      website_visit: 0,
+    };
+    if (allOwnedIds.length > 0) {
+      const agg = await ListingStats.aggregate([
+        { $match: { listingId: { $in: allOwnedIds } } },
+        { $group: { _id: "$type", count: { $sum: 1 } } },
+      ]);
+      agg.forEach((entry) => {
+        userStatsMap[entry._id] = entry.count;
+      });
+    }
 
     // Global Leads Analytics (Current Week vs Previous Week)
     const today = new Date();
@@ -210,11 +236,12 @@ export const getUserOverview = async (req, res) => {
         products: marketplaceCount,
       },
       overview: {
-        totalViews: user.statistics_totalViews || 0,
-        totalCalls: user.statistics_totalCalls || 0,
-        totalLeads: user.statistics_totalLeads || 0,
-        totalReviews: user.statistics_totalReviews || 0,
-        websiteVisits: user.statistics_totalWebsiteVisits || 0,
+        totalViews: Math.max(user.statistics_totalViews || 0, userStatsMap.view || 0),
+        totalCalls: Math.max(user.statistics_totalCalls || 0, userStatsMap.call || 0),
+        totalWhatsapp: Math.max(user.statistics_totalWhatsapp || 0, userStatsMap.whatsapp || 0),
+        totalLeads: Math.max(user.statistics_totalLeads || 0, userStatsMap.lead || 0),
+        totalReviews: Math.max(user.statistics_totalReviews || 0, userStatsMap.review || 0),
+        websiteVisits: Math.max(user.statistics_totalWebsiteVisits || 0, userStatsMap.website_visit || 0),
       },
       analytics: {
         leads: {
@@ -256,6 +283,7 @@ export const getListingStats = async (req, res) => {
     const statsMap = {
       view: 0,
       call: 0,
+      whatsapp: 0,
       website_visit: 0,
       lead: 0,
       review: 0
@@ -320,11 +348,12 @@ export const getListingStats = async (req, res) => {
       slug: listing.slug,
       stepCompleted: listing.stepCompleted || 0,
       overview: {
-        totalViews: statsMap.view,
-        totalCalls: statsMap.call,
-        totalLeads: statsMap.lead,
-        totalReviews: statsMap.review,
-        websiteVisits: statsMap.website_visit,
+        totalViews: Math.max(Number(listing.views || 0), statsMap.view || 0),
+        totalCalls: statsMap.call || 0,
+        totalWhatsapp: statsMap.whatsapp || 0,
+        totalLeads: statsMap.lead || 0,
+        totalReviews: statsMap.review || 0,
+        websiteVisits: statsMap.website_visit || 0,
       },
       analytics: {
         leads: {
@@ -786,6 +815,72 @@ export const getCategoryListingCounts = async (req, res) => {
     });
   } catch (err) {
     console.warn("getCategoryListingCounts error:", err);
+    return errorData(res, 500, false, "Server Error", null, err.message);
+  }
+};
+
+let publicLiveCountsCache = null;
+const PUBLIC_LIVE_COUNTS_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Public cached live listing counts across all 4 modules
+ * GET /statistics/public/live-counts
+ */
+export const getPublicLiveCounts = async (_req, res) => {
+  try {
+    const now = Date.now();
+    if (
+      publicLiveCountsCache &&
+      now - publicLiveCountsCache.at < PUBLIC_LIVE_COUNTS_TTL_MS
+    ) {
+      res.setHeader(
+        "Cache-Control",
+        "public, max-age=300, stale-while-revalidate=600",
+      );
+      return successData(
+        res,
+        200,
+        true,
+        "Live listing counts retrieved successfully",
+        publicLiveCountsCache.data,
+      );
+    }
+
+    const liveFilter = {
+      isDeleted: false,
+      status: "approved",
+      isPublished: true,
+    };
+
+    const [businesses, jobs, properties, marketplace] = await Promise.all([
+      mongoose.model("BusinessListing").countDocuments(liveFilter),
+      mongoose.model("Job").countDocuments(liveFilter),
+      mongoose.model("PropertyListing").countDocuments(liveFilter),
+      mongoose.model("MarketplaceListing").countDocuments(liveFilter),
+    ]);
+
+    const data = {
+      totalLiveAds: businesses + jobs + properties + marketplace,
+      businesses,
+      jobs,
+      properties,
+      marketplace,
+    };
+
+    publicLiveCountsCache = { at: now, data };
+    res.setHeader(
+      "Cache-Control",
+      "public, max-age=300, stale-while-revalidate=600",
+    );
+    return successData(
+      res,
+      200,
+      true,
+      "Live listing counts retrieved successfully",
+      data,
+    );
+  } catch (err) {
+    console.warn("getPublicLiveCounts error:", err);
     return errorData(res, 500, false, "Server Error", null, err.message);
   }
 };

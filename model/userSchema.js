@@ -147,6 +147,7 @@ const userSchema = new mongoose.Schema(
     statistics_PropertiesListings: { type: Number, default: 0 },
     statistics_totalViews: { type: Number, default: 0 },
     statistics_totalCalls: { type: Number, default: 0 },
+    statistics_totalWhatsapp: { type: Number, default: 0 },
     statistics_totalLeads: { type: Number, default: 0 },
     statistics_totalReviews: { type: Number, default: 0 },
     statistics_totalWebsiteVisits: { type: Number, default: 0 },
