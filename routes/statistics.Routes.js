@@ -1,9 +1,12 @@
 import express from "express";
-import { trackEvent, getUserOverview, getListingStats, getAdminModuleTracking, getCategoryListingCounts } from "../controller/statistics.Controller.js";
+import { trackEvent, getUserOverview, getListingStats, getAdminModuleTracking, getCategoryListingCounts, getPublicLiveCounts } from "../controller/statistics.Controller.js";
 import { authenticate } from "../middleware/userAuth.js";
 
 
 const router = express.Router();
+
+// Public cached live counts for homepage hero & footer
+router.get("/public/live-counts", getPublicLiveCounts);
 
 // Public / Authenticated tracking endpoint
 // We use an optional check so even guest views can be tracked if we want,
