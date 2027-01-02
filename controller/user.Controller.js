@@ -266,10 +266,14 @@ export const register = async (req, res) => {
       // preferences and others can be added as needed
     } = value;
 
+    const normalizedEmail = String(email || "").trim().toLowerCase();
     const activeFilter = { deletedAt: null, isDeleted: { $ne: true } };
 
     // check duplicate email among active users
-    const existing = await User.findOne({ email, ...activeFilter });
+    const existing = await User.findOne({
+      email: normalizedEmail,
+      ...activeFilter,
+    });
     if (existing) {
       return successData(
         res,
@@ -280,22 +284,44 @@ export const register = async (req, res) => {
     }
 
     const rawCc = (country_code || "+971").toString().trim();
-    const formattedCc = rawCc.startsWith("+")
-      ? rawCc
-      : `+${rawCc.replace(/\D/g, "")}`;
+    const ccDigits = rawCc.replace(/\D/g, "") || "971";
+    const formattedCc = `+${ccDigits}`;
 
-    const phoneVariants = phone
-      ? [
-          { phone },
-          { phone: `${formattedCc}${phone}` },
-          ...(phone.startsWith("+")
-            ? [{ phone: phone.replace(/^\+\d{1,4}/, "") }]
-            : []),
-        ]
-      : [];
+    const cleanPhone = phone ? String(phone).trim() : "";
+    const phoneDigits = cleanPhone.replace(/\D/g, "");
+    const nationalDigits =
+      phoneDigits.startsWith(ccDigits) && phoneDigits.length > ccDigits.length + 5
+        ? phoneDigits.slice(ccDigits.length)
+        : phoneDigits;
+    const noLeadingZero = nationalDigits.replace(/^0+/, "");
+
+    const variantSet = new Set();
+    if (cleanPhone) {
+      variantSet.add(cleanPhone);
+      variantSet.add(cleanPhone.replace(/[\s\-()]/g, ""));
+    }
+    if (phoneDigits) {
+      variantSet.add(phoneDigits);
+      variantSet.add(`+${phoneDigits}`);
+    }
+    if (nationalDigits) {
+      variantSet.add(nationalDigits);
+      variantSet.add(`${formattedCc}${nationalDigits}`);
+      variantSet.add(`${ccDigits}${nationalDigits}`);
+    }
+    if (noLeadingZero) {
+      variantSet.add(noLeadingZero);
+      variantSet.add(`0${noLeadingZero}`);
+      variantSet.add(`${formattedCc}${noLeadingZero}`);
+      variantSet.add(`${ccDigits}${noLeadingZero}`);
+      variantSet.add(`${formattedCc}0${noLeadingZero}`);
+    }
+    const phoneVariants = Array.from(variantSet)
+      .filter(Boolean)
+      .map((p) => ({ phone: p }));
 
     // check duplicate phone among active users if provided
-    if (phone) {
+    if (cleanPhone && phoneVariants.length > 0) {
       const existingPhone = await User.findOne({
         ...activeFilter,
         $or: phoneVariants,
@@ -312,12 +338,12 @@ export const register = async (req, res) => {
 
     // Check if a soft-deleted user holds this email so we can reactivate cleanly
     const deletedUserByEmail = await User.findOne({
-      email,
+      email: normalizedEmail,
       $or: [{ deletedAt: { $ne: null } }, { isDeleted: true }],
     });
 
     // Free up phone from any other soft-deleted user to avoid E11000 unique index collision
-    if (phone) {
+    if (cleanPhone && phoneVariants.length > 0) {
       await User.updateMany(
         {
           ...(deletedUserByEmail ? { _id: { $ne: deletedUserByEmail._id } } : {}),
@@ -335,8 +361,8 @@ export const register = async (req, res) => {
     // Build user payload matching your User schema
     const userPayload = {
       name,
-      email,
-      phone,
+      email: normalizedEmail,
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
       country_code: formattedCc,
       whatsapp_same,
       password: hashedPassword,
@@ -411,6 +437,44 @@ export const register = async (req, res) => {
     // );
   } catch (err) {
     console.warn("Register error:", err);
+
+    if (err?.code === 11000) {
+      const dupKeys = Object.keys(err?.keyPattern || err?.keyValue || {});
+      const errMsg = String(err?.message || "");
+      if (dupKeys.includes("phone") || /phone/i.test(errMsg)) {
+        return errorData(
+          res,
+          409,
+          false,
+          "This phone number is already registered.",
+        );
+      }
+      if (dupKeys.includes("email") || /email/i.test(errMsg)) {
+        return errorData(
+          res,
+          409,
+          false,
+          "This email is already registered. Try logging in.",
+        );
+      }
+      return errorData(
+        res,
+        409,
+        false,
+        "An account with these details already exists.",
+      );
+    }
+
+    if (err?.name === "ValidationError") {
+      const firstErr = Object.values(err.errors || {})[0];
+      return errorData(
+        res,
+        400,
+        false,
+        firstErr?.message || "Invalid registration details.",
+      );
+    }
+
     return errorData(res, 500, false, "Server Error", null, err?.message);
   }
 };

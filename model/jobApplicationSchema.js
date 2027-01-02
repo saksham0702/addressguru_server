@@ -17,10 +17,11 @@ const jobApplicationSchema = new mongoose.Schema(
     },
 
     // ─── Applicant Info (guest or pre-filled) ─────────────────
-    fullName: { type: String, required: true, trim: true },
-    email:    { type: String, required: true, trim: true, lowercase: true },
-    phone:    { type: String, trim: true },
-    whatsapp: { type: String, trim: true },
+    fullName:    { type: String, required: true, trim: true },
+    email:       { type: String, required: true, trim: true, lowercase: true },
+    countryCode: { type: String, trim: true, default: "+971" },
+    phone:       { type: String, trim: true },
+    whatsapp:    { type: String, trim: true },
 
     // ─── Professional Info ────────────────────────────────────
     coverLetter:      { type: String, default: null },
