@@ -6,6 +6,19 @@ import ListingStats from "../model/listingStatsSchema.js";
 import User from "../model/userSchema.js";
 import { successData, errorData } from "../services/helper.js";
 import { sendEnquiryReceivedMail } from "../utils/sendMail.js";
+import { parsePhoneWithCountryCode } from "../utils/parsePhone.js";
+
+const isUserAdmin = (user) => {
+  if (!user) return false;
+  const roles = Array.isArray(user.roles)
+    ? user.roles
+    : user.role !== undefined && user.role !== null
+      ? [user.role]
+      : [];
+  return roles.some((r) => r === 1 || r === "1" || String(r).toLowerCase() === "admin");
+};
+
+const getUserId = (user) => String(user?.id || user?._id || "");
 
 /* ═══════════════════════════════════════════════════════════
    APPLY FOR A JOB
@@ -39,9 +52,12 @@ export const applyForJob = async (req, res) => {
     const {
       fullName,
       email,
+      countryCode,
       phone,
       whatsapp,
       coverLetter,
+      message,
+      skills,
       expectedSalary,
       availableFrom,
       currentJobTitle,
@@ -83,15 +99,25 @@ export const applyForJob = async (req, res) => {
       };
     }
 
-    // ── 6. Create application ─────────────────────────────────
+    // ── 6. Parse phone & country code accurately ──────────────
+    const {
+      countryCode: resolvedCountryCode,
+      nationalDigits,
+      fullPhone,
+    } = parsePhoneWithCountryCode(phone, countryCode);
+
+    const effectiveCoverLetter = coverLetter || message || null;
+
+    // ── 7. Create application ─────────────────────────────────
     const application = await JobApplication.create({
       job: job._id,
-      applicant: user?.id || null,
+      applicant: user?.id || user?._id || null,
       fullName: fullName.trim(),
       email: email.toLowerCase().trim(),
-      phone: phone || null,
+      countryCode: resolvedCountryCode,
+      phone: fullPhone || phone || null,
       whatsapp: whatsapp || null,
-      coverLetter: coverLetter || null,
+      coverLetter: effectiveCoverLetter,
       expectedSalary: expectedSalary || null,
       availableFrom: availableFrom || null,
       currentJobTitle: currentJobTitle || null,
@@ -105,34 +131,35 @@ export const applyForJob = async (req, res) => {
       status: "pending",
     });
 
-    // ── 7. Increment job application counter ──────────────────
+    // ── 8. Increment job application counter ──────────────────
     await Job.findByIdAndUpdate(job._id, { $inc: { applications: 1 } });
 
-    // ── 8. Create Enquiry record so it appears in Admin Leads & Dashboard ──
+    // ── 9. Create Enquiry record so it appears in Admin Leads & Dashboard ──
     try {
-      const cleanPhoneDigits = phone ? String(phone).replace(/\D/g, "") : "";
-      const numericPhone = cleanPhoneDigits ? parseInt(cleanPhoneDigits, 10) : 0;
+      const numericPhone = nationalDigits ? parseInt(nationalDigits, 10) : 0;
 
       const leadMessage = [
         `Job Application for: ${job.title}`,
         currentJobTitle ? `Current Title: ${currentJobTitle}` : null,
         totalExperience ? `Experience: ${totalExperience}` : null,
+        skills ? `Skills: ${skills}` : null,
         expectedSalary ? `Expected Salary: ${expectedSalary}` : null,
-        coverLetter ? `Cover Letter: ${coverLetter}` : null,
+        effectiveCoverLetter ? `Cover Letter: ${effectiveCoverLetter}` : null,
         resume?.url ? `Resume: ${resume.url}` : null,
       ]
         .filter(Boolean)
-        .join("\n");
+        .join("\n")
+        .slice(0, 1000);
 
       await Enquiry.create({
         listingId: job._id,
         listingModel: "Job",
         listingSlug: job.slug,
         listingOwner: job.createdBy || null,
-        fullName: fullName.trim(),
+        fullName: fullName.trim().slice(0, 100),
         email: email.toLowerCase().trim(),
-        countryCode: "+971",
-        mobileNumber: numericPhone || 0,
+        countryCode: resolvedCountryCode,
+        mobileNumber: Number.isFinite(numericPhone) ? numericPhone : 0,
         message: leadMessage,
         ipAddress: req.ip,
         userAgent: req.headers["user-agent"],
@@ -213,14 +240,14 @@ export const getApplicationsByJob = async (req, res) => {
 
     // Only owner or admin can view applications
     if (
-      job.createdBy?.toString() !== user?.id &&
-      user?.role !== "admin"
+      String(job.createdBy || "") !== getUserId(user) &&
+      !isUserAdmin(user)
     ) {
       return errorData(res, 403, false, "Unauthorized");
     }
 
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit) || 100));
     const skip = (page - 1) * limit;
 
     const filter = { job: job._id, isDeleted: false };
@@ -267,16 +294,16 @@ export const getAllApplications = async (req, res) => {
   try {
     const user = req.user;
 
-    const page = parseInt(req.query.page) || 1;
-    const limit = parseInt(req.query.limit) || 10;
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit) || 50));
     const skip = (page - 1) * limit;
 
     const filter = { isDeleted: false };
 
     // ── 1. Owner Filter (Mandatory for non-admins) ─────────────
     // If user is not admin, restrict to their own jobs' applications
-    if (user?.role !== "admin") {
-      const myJobs = await Job.find({ createdBy: user.id, isDeleted: false }).select("_id").lean();
+    if (!isUserAdmin(user)) {
+      const myJobs = await Job.find({ createdBy: getUserId(user), isDeleted: false }).select("_id").lean();
       const jobIds = myJobs.map(j => j._id);
       filter.job = { $in: jobIds };
     } else if (req.query.createdBy) {
@@ -354,9 +381,9 @@ export const getApplicationById = async (req, res) => {
     if (!application) return errorData(res, 404, false, "Application not found");
 
     // Authorization
-    const isOwner = application.job?.createdBy?.toString() === user?.id;
-    const isAdmin = user?.role === "admin";
-    const isSelf = application.applicant?.toString() === user?.id;
+    const isOwner = String(application.job?.createdBy || "") === getUserId(user);
+    const isAdmin = isUserAdmin(user);
+    const isSelf = String(application.applicant || "") === getUserId(user);
 
     if (!isOwner && !isAdmin && !isSelf) {
       return errorData(res, 403, false, "Unauthorized");
@@ -405,8 +432,8 @@ export const updateApplicationStatus = async (req, res) => {
 
     if (!application) return errorData(res, 404, false, "Application not found");
 
-    const isOwner = application.job?.createdBy?.toString() === user?.id;
-    const isAdmin = user?.role === "admin";
+    const isOwner = String(application.job?.createdBy || "") === getUserId(user);
+    const isAdmin = isUserAdmin(user);
 
     if (!isOwner && !isAdmin) {
       return errorData(res, 403, false, "Unauthorized");
@@ -532,7 +559,7 @@ export const deleteApplication = async (req, res) => {
     const { applicationId } = req.params;
     const user = req.user;
 
-    if (user?.role !== "admin") {
+    if (!isUserAdmin(user)) {
       return errorData(res, 403, false, "Admin access required");
     }
 
@@ -564,8 +591,8 @@ export const getApplicationStats = async (req, res) => {
     const job = await Job.findOne({ slug, isDeleted: false }).lean();
     if (!job) return errorData(res, 404, false, "Job not found");
 
-    const isOwner = job.createdBy?.toString() === user?.id;
-    const isAdmin = user?.role === "admin";
+    const isOwner = String(job.createdBy || "") === getUserId(user);
+    const isAdmin = isUserAdmin(user);
 
     if (!isOwner && !isAdmin) {
       return errorData(res, 403, false, "Unauthorized");

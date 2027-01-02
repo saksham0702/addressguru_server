@@ -191,7 +191,9 @@ const maskLeadPhone = (phoneNum) => {
  */
 export const getMyLeads = async (req, res) => {
   try {
-    const { category, listingId, page = 1, limit = 50 } = req.query;
+    const { category, listingId, page = 1, limit = 200 } = req.query;
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.min(500, Math.max(1, Number(limit) || 200));
 
     const filter = {
       listingOwner: req.user.id,
@@ -222,8 +224,8 @@ export const getMyLeads = async (req, res) => {
           },
         })
         .sort({ createdAt: -1 })
-        .skip((+page - 1) * +limit)
-        .limit(+limit)
+        .skip((safePage - 1) * safeLimit)
+        .limit(safeLimit)
         .lean(),
       Enquiry.countDocuments(filter),
     ]);
@@ -234,13 +236,45 @@ export const getMyLeads = async (req, res) => {
       userRoles.some((r) => r === 1 || r === 2 || r === "1" || r === "2" || r === "admin" || r === "editor") ||
       ["admin", "editor"].includes(String(req.user?.role || "").toLowerCase());
 
-    // Track free leads count per listing (free listings unlock first 7 leads, then ask to pay/upgrade)
-    const freeLeadCountsByListing = {};
+    // Build chronological (oldest -> newest) lead rank per listing across ALL non-deleted enquiries
+    // so free listings reliably unlock leads #1..#7 across Business, Jobs, Properties & Marketplace
+    // even across pagination pages.
+    const freeLeadRankByEnquiryId = new Map();
+    if (!isAdminOrEditor && enquiries.length > 0) {
+      const unpaidListingIds = Array.from(
+        new Set(
+          enquiries
+            .filter((enq) => !checkIsListingPaid(enq.listingId))
+            .map((enq) => String(enq.listingId?._id || enq.listingId || ""))
+            .filter((id) => /^[a-fA-F0-9]{24}$/.test(id))
+        )
+      );
+
+      if (unpaidListingIds.length > 0) {
+        const allForRank = await Enquiry.find({
+          listingOwner: req.user.id,
+          listingId: { $in: unpaidListingIds },
+          isDeleted: false,
+        })
+          .select("_id listingId createdAt")
+          .sort({ createdAt: 1, _id: 1 })
+          .lean();
+
+        const counts = {};
+        for (const row of allForRank) {
+          const lidKey = String(row.listingId);
+          counts[lidKey] = (counts[lidKey] || 0) + 1;
+          freeLeadRankByEnquiryId.set(String(row._id), counts[lidKey]);
+        }
+      }
+    }
+
+    const fallbackFreeCounts = {};
 
     // Transform leads with paid vs unpaid rules:
     // • Admin & Editor: 100% full contact details for all leads
     // • Paid Listings: 100% full contact details for all leads
-    // • Free Listings: First 7 leads are free & unlocked; lead 8+ locked/masked asking to upgrade
+    // • Free Listings (all modules): First 7 leads are free & unlocked; lead 8+ locked/masked asking to upgrade
     const result = enquiries.map((enq) => {
       const listing = enq.listingId;
       const isListingPaid = checkIsListingPaid(listing);
@@ -250,12 +284,16 @@ export const getMyLeads = async (req, res) => {
       let freeQuotaExceeded = false;
 
       if (!isAdminOrEditor && !isListingPaid) {
-        const lidKey = String(listing?._id || enq.listingId || "unknown");
-        freeLeadCountsByListing[lidKey] = (freeLeadCountsByListing[lidKey] || 0) + 1;
-        freeLeadNumber = freeLeadCountsByListing[lidKey];
+        const rankedNum = freeLeadRankByEnquiryId.get(String(enq._id));
+        if (rankedNum) {
+          freeLeadNumber = rankedNum;
+        } else {
+          const lidKey = String(listing?._id || enq.listingId || enq.listingSlug || enq._id);
+          fallbackFreeCounts[lidKey] = (fallbackFreeCounts[lidKey] || 0) + 1;
+          freeLeadNumber = fallbackFreeCounts[lidKey];
+        }
 
-        // First 7 leads on free plan are unlocked
-        if (freeLeadCountsByListing[lidKey] <= 7) {
+        if (freeLeadNumber <= 7) {
           isUnlocked = true;
         } else {
           isUnlocked = false;
@@ -270,9 +308,21 @@ export const getMyLeads = async (req, res) => {
         : "+971";
 
       const rawPhone = enq.mobileNumber ? String(enq.mobileNumber) : "";
-      const fullPhone = rawPhone ? `${cc} ${rawPhone}` : "";
-      const maskedPhone = `${cc} ${maskLeadPhone(rawPhone)}`;
+      const ccDigits = cc.replace(/\D/g, "");
+      const cleanNational =
+        ccDigits && rawPhone.length > 10 && rawPhone.startsWith(ccDigits)
+          ? rawPhone.slice(ccDigits.length)
+          : rawPhone;
+      const fullPhone = cleanNational ? `${cc} ${cleanNational}` : "";
+      const maskedPhone = `${cc} ${maskLeadPhone(cleanNational)}`;
       const maskedEmail = maskLeadEmail(enq.email);
+
+      const resolvedListingName =
+        listing?.title ||
+        listing?.businessName ||
+        listing?.name ||
+        enq.listingSlug ||
+        "Listing";
 
       return {
         id: enq._id,
@@ -285,14 +335,9 @@ export const getMyLeads = async (req, res) => {
         createdAt: enq.createdAt,
 
         // Listing information
-        title:
-          listing?.businessName ||
-          listing?.title ||
-          enq.listingSlug,
-        listingName:
-          listing?.businessName ||
-          listing?.title ||
-          enq.listingSlug,
+        title: resolvedListingName,
+        listingName: resolvedListingName,
+        companyName: listing?.company?.name || null,
         listingSlug: listing?.slug || enq.listingSlug,
         listingId: listing?._id || enq.listingId,
         listingModel: enq.listingModel,
@@ -308,9 +353,9 @@ export const getMyLeads = async (req, res) => {
         paymentStatus: listing?.paymentStatus || (isListingPaid ? "paid" : "pending"),
 
         // Contact info: unlocked if paid or within 7 free leads quota or admin/editor
-        countryCode: isUnlocked ? cc : "+971",
-        ph_number: isUnlocked ? enq.mobileNumber : null,
-        mobileNumber: isUnlocked ? enq.mobileNumber : null,
+        countryCode: isUnlocked ? cc : cc,
+        ph_number: isUnlocked ? (cleanNational || enq.mobileNumber) : null,
+        mobileNumber: isUnlocked ? (cleanNational || enq.mobileNumber) : null,
         phone: isUnlocked ? fullPhone : maskedPhone,
         email: isUnlocked ? enq.email : maskedEmail,
         displayPhone: isUnlocked ? fullPhone : maskedPhone,
@@ -332,9 +377,9 @@ export const getMyLeads = async (req, res) => {
       },
       pagination: {
         total,
-        page: +page,
-        limit: +limit,
-        pages: Math.ceil(total / +limit),
+        page: safePage,
+        limit: safeLimit,
+        pages: Math.ceil(total / safeLimit),
       },
     });
   } catch (err) {
